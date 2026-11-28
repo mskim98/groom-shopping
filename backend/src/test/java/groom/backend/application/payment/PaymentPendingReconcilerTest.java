@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -168,7 +169,8 @@ class PaymentPendingReconcilerTest {
         for (RuntimeException failure : List.<RuntimeException>of(
                 new BusinessException(ErrorCode.PAYMENT_PG_TIMEOUT), new TossCircuitOpenException(), new TossBulkheadFullException())) {
             markRequested(600);
-            given(tossPaymentClient.confirmPayment(any(), anyString())).willThrow(failure);
+            // 앞 반복이 이미 던지게 해 둔 모의에 given(...) 으로 다시 거는 호출이 던지므로 doThrow 로 건다
+            doThrow(failure).when(tossPaymentClient).confirmPayment(any(), anyString());
 
             reconciler.reconcilePendingApprovals();
 
