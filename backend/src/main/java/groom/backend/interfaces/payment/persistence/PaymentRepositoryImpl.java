@@ -110,6 +110,19 @@ public class PaymentRepositoryImpl implements PaymentRepository {
     }
 
     @Override
+    @Transactional
+    public int markApprovalRequested(UUID paymentId, String paymentKey, LocalDateTime requestedAt) {
+        return entityManager.createNativeQuery("""
+                        UPDATE payment SET payment_key = :paymentKey, requested_at = :requestedAt, updated_at = :requestedAt
+                        WHERE id = :id AND status = 'PENDING' AND (payment_key IS NULL OR payment_key = :paymentKey)
+                        """)
+                .setParameter("paymentKey", paymentKey)
+                .setParameter("requestedAt", requestedAt)
+                .setParameter("id", paymentId)
+                .executeUpdate();
+    }
+
+    @Override
     public void delete(Payment payment) {
         springDataPaymentRepository.delete(payment);
     }
