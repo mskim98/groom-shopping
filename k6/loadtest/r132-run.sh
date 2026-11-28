@@ -38,9 +38,12 @@ epoch() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 stack_up() { $RUN keys > /dev/null && $RUN infra > "$D/infra.log" 2>&1 || die "infra"; }
 reseed() { stop_backends; $RUN seed > "$D/seed.log" 2>&1 || die "seed (tail: $(tail -3 "$D/seed.log" | tr '\n' ' '))"; [ -n "${1:-}" ] && "$1"; return 0; }
 boot() { $RUN app > "$D/app.log" 2>&1 || die "app (tail: $(tail -3 "$D/app.log" | tr '\n' ' '))"; bash k6/loadtest/check-env.sh > "$D/check.log" 2>&1 || die "check-env ($(grep FAIL "$D/check.log" | head -2 | tr '\n' ' '))"; }
-lag_total() { docker exec kafka kafka-consumer-groups --bootstrap-server localhost:9093 --describe --group payment-event-group 2> /dev/null | awk '$2 == "payment-events" && $6 ~ /^[0-9]+$/ {s += $6} END {print s + 0}'; }
 describe_group() { docker exec kafka kafka-consumer-groups --bootstrap-server localhost:9093 --describe --group payment-event-group 2> /dev/null; }
+# 랙 합 - 읽기가 실패했거나 아무것도 찍지 않으면 숫자가 아니라 x 다(derive_r132.parse_lag). 예전에는 이 경우 0 을 찍어 큐가 빈 것으로 읽혔다
+lag_total() { describe_group | python3 -B -c "import sys; sys.path.insert(0, '$ROOT/k6/loadtest'); import derive_r132 as d; v = d.parse_lag(sys.stdin.read()); print('x' if v is None else v)" 2> /dev/null || echo x; }
 psql_seed_stdin() { docker exec -i db psql -U "$SEED_PG_USER" -d "$SEED_DB" -X -q -v ON_ERROR_STOP=1 "$@"; }
+# application-dev.yml 의 payment.pending-reconcile 블록에서 키 하나의 값(이 이미지가 담은 파일)
+yml_key() { awk -v k="$1" '/^  pending-reconcile:/ {on = 1; next} on && /^  [a-z]/ {on = 0} on && $1 == k ":" {print $2; exit}' "$ROOT/backend/src/main/resources/application-dev.yml"; }
 hot_prep() { # 상품 하나를 일반 경로(flash_sale 가 false)로 · 재고 1,000,000 으로 맞추고 Redis 에 적재한다
   psql_seed -c "UPDATE product SET stock = 1000000, flash_sale = false, stock_mode = 'REDIS' WHERE id = '$HOT_PRODUCT'"
   bash db/seed/load-redis.sh "$SEED_DB" > "$D/load-redis.log" 2>&1
@@ -86,7 +89,18 @@ crash_run() {
   export PAYMENT_CONSUMER_CONCURRENCY=2 PAYMENT_EVENTS_PARTITIONS=2
   log "crash rps=$rps ramp=$ramp hold=$hold kills=$kills first=$first every=$every"
   prep() { hot_prep; }
+  # 부팅한 이미지가 어느 제품 코드에서 만들어졌는지 - backend/src 에 커밋하지 않은 변경이 있으면 트리 번호가 거짓이 되므로 멈춘다
+  [ -z "$(git status --porcelain -- backend/src)" ] || die "backend/src has uncommitted changes"
+  git rev-parse HEAD:backend/src > "$D/product-tree.txt"
   reseed prep; boot
+  docker image inspect groom-backend --format '{{.Created}}' > "$D/image-created.txt" 2>&1 || true
+  # PG 모의가 승인에 300 ms 걸려 답하는 설정(PG_MOCK=pg300) - 건강한 모의의 설정을 되돌린 뒤 이 폴더의 파일을 얹고, 얹은 설정을 그대로 읽어 남긴다. 일지는 부하 직전에 비운다
+  if [ -n "${PG_MOCK:-}" ]; then
+    curl -fsS -X POST "$WM/__admin/mappings/reset" > /dev/null || die "wiremock reset"
+    curl -fsS -X POST "$WM/__admin/mappings/import" -H 'Content-Type: application/json' -d @"k6/wiremock/$PG_MOCK/mappings/confirm.json" > "$D/mock-import.log" || die "wiremock import"
+  fi
+  curl -fsS "$WM/__admin/mappings" > "$D/mock-mappings.json" || die "wiremock mappings"
+  curl -fsS -X DELETE "$WM/__admin/requests" > /dev/null || die "wiremock journal reset"
   psql_seed -At -F $'\t' -c "SELECT flash_sale, stock, stock_mode FROM product WHERE id = '$HOT_PRODUCT'" > "$D/product-before.tsv"
   local t0; t0="$(date -u +%FT%TZ)"; echo "$t0" > "$D/start.txt"
   killer_loop "$D/step-$rps/k6.log" "$ramp" "$kills" "$first" "$every" & local kp=$!
@@ -98,22 +112,33 @@ crash_run() {
   trap - EXIT
   local load_end; load_end="$(epoch)"; echo "$load_end" > "$D/load-end.epoch"
   # 큐가 비기를 기다린다 - PENDING outbox 행 0 이고 payment-events 컨슈머 랙 0, 한도 안에 못 비면 settled 가 false 다
-  local w=0 settled=false p l
-  while :; do
-    p="$(psql_seed -Atc "SELECT count(*) FROM payment_outbox WHERE status = 'PENDING'" 2> /dev/null || echo x)"; l="$(lag_total)"
-    if [ "$p" = 0 ] && [ "$l" = 0 ]; then settled=true; break; fi
-    [ "$w" -lt "$limit" ] || break
-    sleep 3; w=$((w + 3))
-  done
-  echo "$settled" > "$D/settled.txt"; echo "$w" > "$D/settle-wait-s.txt"; echo "pending=$p lag=$l" > "$D/settle-last.txt"
-  sleep 10
-  # 뒤늦게 도는 후처리(READY 대사 등)가 끝날 시간을 준 뒤 읽는다 - 아래는 모두 이 실행의 주문에 한정한다
+  # SETTLE_MARKS=1(수정한 코드의 실행)이면 승인 요청 표시를 단 채 PENDING 으로 남은 결제 중 표시가 (나이 + 대사 주기 둘)보다 오래된 것이 없을 때까지도 기다린다 - 대사기가 두 번 이상 볼 시간이다
   order_ids_file "$D/step-$rps/payonly-orders.json" > "$D/run-orders.txt"
   psql_seed -c "DROP TABLE IF EXISTS r132_run_orders" -c "CREATE TABLE r132_run_orders (id uuid PRIMARY KEY)" > /dev/null
   psql_seed_stdin -c "COPY r132_run_orders FROM STDIN" < "$D/run-orders.txt" || die "copy run orders"
+  local age_ms interval_ms marks_ms
+  age_ms="$(yml_key age-ms)"; interval_ms="$(yml_key delay-ms)"
+  marks_ms=$(( ${age_ms:-0} + 2 * ${interval_ms:-0} ))
+  echo "age_ms=${age_ms:-} interval_ms=${interval_ms:-} marks_settle_ms=$marks_ms" > "$D/reconciler-config.txt"
+  local w=0 settled=false p l m=0
+  while :; do
+    p="$(psql_seed -Atc "SELECT count(*) FROM payment_outbox WHERE status = 'PENDING'" 2> /dev/null || echo x)"; l="$(lag_total)"
+    if [ "${SETTLE_MARKS:-0}" = 1 ]; then
+      m="$(psql_seed -Atc "SELECT count(*) FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status = 'PENDING' AND p.requested_at IS NOT NULL AND p.requested_at < (now() AT TIME ZONE 'Asia/Seoul') - make_interval(secs => $marks_ms / 1000.0)" 2> /dev/null || echo x)"
+    fi
+    if [ "$p" = 0 ] && [ "$l" = 0 ] && [ "$m" = 0 ]; then settled=true; break; fi
+    [ "$w" -lt "$limit" ] || break
+    sleep 3; w=$((w + 3))
+  done
+  echo "$settled" > "$D/settled.txt"; echo "$w" > "$D/settle-wait-s.txt"; echo "pending=$p lag=$l old_marks=$m" > "$D/settle-last.txt"
+  sleep 10
+  # 뒤늦게 도는 후처리가 끝날 시간을 준 뒤 읽는다 - 아래는 모두 이 실행의 주문에 한정한다
   psql_seed -At -c "SELECT DISTINCT o.aggregate_id FROM payment_outbox o JOIN payment p ON p.id = o.aggregate_id JOIN r132_run_orders r ON r.id = p.order_id WHERE o.event_type = 'PaymentApproved'" > "$D/outbox-payment-ids.txt"
   psql_seed -At -c "SELECT p.id FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status = 'DONE'" > "$D/done-payment-ids.txt"
   psql_seed -At -c "SELECT p.id FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status = 'READY'" > "$D/ready-payment-ids.txt"
+  psql_seed -At -c "SELECT p.order_id FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status = 'DONE'" > "$D/done-order-ids.txt"
+  psql_seed -At -F $'\t' -c "SELECT p.id, p.status, p.requested_at IS NOT NULL, coalesce(p.payment_key, ''), p.order_id FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status <> 'DONE' AND (p.payment_key IS NOT NULL OR p.requested_at IS NOT NULL)" > "$D/non-done-with-mark.tsv"
+  curl -fsS "$WM/__admin/requests?limit=100000" > "$D/wiremock-requests.json" || die "wiremock journal"
   psql_seed -At -F $'\t' -c "SELECT coalesce(p.status, 'NONE'), count(*) FROM r132_run_orders r LEFT JOIN payment p ON p.order_id = r.id GROUP BY 1 ORDER BY 1" > "$D/run-orders-by-payment-status.tsv"
   psql_seed -At -F $'\t' -c "SELECT o.status, count(*) FROM orders o JOIN r132_run_orders r ON r.id = o.id GROUP BY 1 ORDER BY 1" > "$D/run-orders-by-order-status.tsv"
   psql_seed -Atc "SELECT count(*) FROM orders o JOIN r132_run_orders r ON r.id = o.id WHERE o.status = 'CONFIRMED'" > "$D/orders-confirmed.txt"
@@ -135,7 +160,7 @@ crash_run() {
   docker inspect -f '{{.Name}} status={{.State.Status}} restarts={{.RestartCount}} started={{.State.StartedAt}} exit={{.State.ExitCode}}' $(for b in $BACKENDS; do echo "${PROJECT}-$b-1"; done) > "$D/containers-end.txt" 2>&1 || true
   docker exec "${PROJECT}-backend1-1" env 2> /dev/null | grep -E '^(TOKEN_REDIS_HOST|SPRING_DATA_REDIS_HOST|PAYMENT_CONSUMER_CONCURRENCY|PAYMENT_EVENTS_PARTITIONS)=' > "$D/backend-env.txt" || true
   psql_seed -c "DROP TABLE IF EXISTS r132_run_orders" > /dev/null
-  write_meta "rps=$rps" "ramp_s=$ramp" "hold_s=$hold" "kills=$kills" "kill_first_s=$first" "kill_every_s=$every" "settle_limit_s=$limit" "flash_sale=false"
+  write_meta "rps=$rps" "ramp_s=$ramp" "hold_s=$hold" "kills=$kills" "kill_first_s=$first" "kill_every_s=$every" "settle_limit_s=$limit" "flash_sale=false" "settle_marks=${SETTLE_MARKS:-0}" "pg_mock=\"${PG_MOCK:-healthy}\""
   summarize "$OUT/summary.json"
 }
 

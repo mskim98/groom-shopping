@@ -90,6 +90,19 @@ def kill_context(kill, events, nginx):
             "started_line_s_after_kill": round(after_boot - k, 1) if after_boot else None, "confirm_answers_next_30s": counts}
 
 
+def answer_ms_by_status(nginx_text, uri_part="/payment/confirm"):
+    """nginx 로그(<시각> <메서드> <uri> <상태> <request_time 초> …)의 확정 요청을 상태별로 {n, p50, p95, p99}(ms) - 200 답의 시간이 확정 앞의 표시 커밋 비용을 보인다"""
+    by = {}
+    for line in nginx_text.splitlines():
+        f = line.split()
+        if len(f) >= 5 and uri_part in f[2]:
+            try:
+                by.setdefault(f[3], []).append(round(float(f[4]) * 1000))
+            except ValueError:
+                pass
+    return {st: {"n": len(v), "p50": d.pct(v, 50), "p95": d.pct(v, 95), "p99": d.pct(v, 99)} for st, v in sorted(by.items())}
+
+
 def crash(raw, meta):
     sd = step_dir(raw)
     k6 = jrd(sd, "k6-summary.json")
@@ -132,6 +145,17 @@ def crash(raw, meta):
         "requests_hold": k6["errors"]["requests_hold"], "error_rate": k6["errors"]["rate"], "dropped_iterations": k6["dropped_iterations"], "iterations_skipped": k6["iterations_skipped"],
         "max_vus": k6.get("max_vus"), "consumer_group": d31.group_members(rd(raw, "cg-describe.txt"), "payment-events"),
     })
+    # 후속(R132-9): PG 모의가 승인한 주문 중 DONE 이 아닌 것(고아), 대사기가 기록한 결제, 부팅한 이미지의 제품 코드 트리, 모의가 올린 설정의 지연
+    mode = d32.mock_confirm_mode(jrd(raw, "mock-mappings.json", {}))
+    s["pg_delay_ms"] = mode["delay_ms"]
+    s["pg_mock"] = {"mode": meta.get("pg_mock"), "confirm_status": mode["status"], "source": "GET /__admin/mappings of the mock before the load (first mapping for POST /v1/payments/confirm)"}
+    s["pg"] = d32.pg_block(jrd(raw, "wiremock-requests.json", {"requests": []}), set(lines(raw, "done-order-ids.txt")))
+    s["pg"]["non_done_with_mark"] = [dict(zip(("payment_id", "status", "has_request_mark", "payment_key", "order_id"), l.split("\t"))) for l in lines(raw, "non-done-with-mark.tsv")][:20]
+    s["reconciled"] = d32.reconciled(list(logs.values()))
+    s["reconciler"] = {"settle_marks": bool(meta.get("settle_marks")), "config": rd(raw, "reconciler-config.txt").strip() or None}
+    s["product_tree"] = rd(raw, "product-tree.txt").strip()
+    s["image_created"] = rd(raw, "image-created.txt").strip()
+    s["answer_ms_by_status"] = answer_ms_by_status(nginx)
     return s
 
 
@@ -225,7 +249,7 @@ def circuit(raw, meta):
 
 REQUIRED = {
     "crash": ["meta.json", "kills.tsv", "hold-start.epoch", "outbox-payment-ids.txt", "done-payment-ids.txt", "ready-payment-ids.txt", "orders-confirmed.txt", "expected-stock-drop.txt", "compensations.txt",
-              "stock-after.txt", "product-before.tsv", "dlq-end-offsets.txt", "topic-end-offsets.txt", "topic-records.txt", "settled.txt", "backend1-full.log", "backend2-full.log", "containers-end.txt",
+              "stock-after.txt", "product-before.tsv", "product-tree.txt", "mock-mappings.json", "wiremock-requests.json", "done-order-ids.txt", "dlq-end-offsets.txt", "topic-end-offsets.txt", "topic-records.txt", "settled.txt", "backend1-full.log", "backend2-full.log", "containers-end.txt",
               "topic-describe.txt", "backend-env.txt", "step/k6-summary.json", "step/condition.json", "step/host-top.txt", "step/prom.tsv", "step/nginx.log"],
     "hotrow-db": ["meta.json", "cond.sql", "ledger.sql", "fold.sql"],
     "index-plan": ["meta.json", "plan-info.json"],
