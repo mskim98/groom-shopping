@@ -112,25 +112,24 @@ crash_run() {
   trap - EXIT
   local load_end; load_end="$(epoch)"; echo "$load_end" > "$D/load-end.epoch"
   # 큐가 비기를 기다린다 - PENDING outbox 행 0 이고 payment-events 컨슈머 랙 0, 한도 안에 못 비면 settled 가 false 다
-  # SETTLE_MARKS=1(수정한 코드의 실행)이면 승인 요청 표시를 단 채 PENDING 으로 남은 결제 중 표시가 (나이 + 대사 주기 둘)보다 오래된 것이 없을 때까지도 기다린다 - 대사기가 두 번 이상 볼 시간이다
+  # SETTLE_MARKS=1(수정한 코드의 실행)이면 승인 요청 표시를 단 채 PENDING 으로 남은 이 실행의 결제가 하나도 없을 때까지도 기다린다(R132-12) - 나이로 거르면 부하가 끝난 시점에는 모든 표시가 어려 기다리지 않고 통과한다
   order_ids_file "$D/step-$rps/payonly-orders.json" > "$D/run-orders.txt"
   psql_seed -c "DROP TABLE IF EXISTS r132_run_orders" -c "CREATE TABLE r132_run_orders (id uuid PRIMARY KEY)" > /dev/null
   psql_seed_stdin -c "COPY r132_run_orders FROM STDIN" < "$D/run-orders.txt" || die "copy run orders"
-  local age_ms interval_ms marks_ms
+  local age_ms interval_ms
   age_ms="$(yml_key age-ms)"; interval_ms="$(yml_key delay-ms)"
-  marks_ms=$(( ${age_ms:-0} + 2 * ${interval_ms:-0} ))
-  echo "age_ms=${age_ms:-} interval_ms=${interval_ms:-} marks_settle_ms=$marks_ms" > "$D/reconciler-config.txt"
+  echo "age_ms=${age_ms:-} interval_ms=${interval_ms:-} settle=no_pending_mark" > "$D/reconciler-config.txt"
   local w=0 settled=false p l m=0
   while :; do
     p="$(psql_seed -Atc "SELECT count(*) FROM payment_outbox WHERE status = 'PENDING'" 2> /dev/null || echo x)"; l="$(lag_total)"
     if [ "${SETTLE_MARKS:-0}" = 1 ]; then
-      m="$(psql_seed -Atc "SELECT count(*) FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status = 'PENDING' AND p.requested_at IS NOT NULL AND p.requested_at < (now() AT TIME ZONE 'Asia/Seoul') - make_interval(secs => $marks_ms / 1000.0)" 2> /dev/null || echo x)"
+      m="$(psql_seed -Atc "SELECT count(*) FROM payment p JOIN r132_run_orders r ON r.id = p.order_id WHERE p.status = 'PENDING' AND p.requested_at IS NOT NULL" 2> /dev/null || echo x)"
     fi
     if [ "$p" = 0 ] && [ "$l" = 0 ] && [ "$m" = 0 ]; then settled=true; break; fi
     [ "$w" -lt "$limit" ] || break
     sleep 3; w=$((w + 3))
   done
-  echo "$settled" > "$D/settled.txt"; echo "$w" > "$D/settle-wait-s.txt"; echo "pending=$p lag=$l old_marks=$m" > "$D/settle-last.txt"
+  echo "$settled" > "$D/settled.txt"; echo "$w" > "$D/settle-wait-s.txt"; echo "pending=$p lag=$l pending_marks=$m" > "$D/settle-last.txt"
   sleep 10
   # 뒤늦게 도는 후처리가 끝날 시간을 준 뒤 읽는다 - 아래는 모두 이 실행의 주문에 한정한다
   psql_seed -At -c "SELECT DISTINCT o.aggregate_id FROM payment_outbox o JOIN payment p ON p.id = o.aggregate_id JOIN r132_run_orders r ON r.id = p.order_id WHERE o.event_type = 'PaymentApproved'" > "$D/outbox-payment-ids.txt"
