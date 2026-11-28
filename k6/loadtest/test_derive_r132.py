@@ -12,6 +12,13 @@ def load():
     return derive_r132
 
 
+def big_raw(n=3000, **over):
+    ids = ["p%d" % i for i in range(n)]
+    raw = effects_raw(outbox_payment_ids=ids, done_payment_ids=list(ids), orders_confirmed=n, stock_before=100000, stock_after=100000 - n, expected_stock_drop=n)
+    raw.update(over)
+    return raw
+
+
 def effects_raw(**over):
     raw = {"outbox_payment_ids": ["p1", "p2", "p3", "p4"], "done_payment_ids": ["p1", "p2", "p3", "p4"], "ready_payment_ids": [], "orders_confirmed": 4,
            "stock_before": 1000, "stock_after": 996, "expected_stock_drop": 4, "compensations": 0, "dlq_messages": 0, "answered_ok": 4}
@@ -58,11 +65,12 @@ class CrashEffectsR132Test(unittest.TestCase):
             self.assertIn(k, e)
 
     def test_r132_effects_verdict_holds_only_when_every_number_of_the_rule_is_zero_or_equal(self):
-        self.assertTrue(self.d.crash_verdict(self.d.crash_effects(effects_raw()), settled=True)["supported"])
-        for over in ({"done_payment_ids": ["p1", "p2", "p3"], "ready_payment_ids": ["p4"], "orders_confirmed": 3, "stock_after": 997}, {"stock_after": 994},
-                     {"compensations": 1}, {"dlq_messages": 1}, {"orders_confirmed": 3}):
-            self.assertFalse(self.d.crash_verdict(self.d.crash_effects(effects_raw(**over)), settled=True)["supported"], over)
-        self.assertFalse(self.d.crash_verdict(self.d.crash_effects(effects_raw()), settled=False)["supported"])
+        self.assertTrue(self.d.crash_verdict(self.d.crash_effects(big_raw()), settled=True)["supported"])
+        ready = big_raw()["outbox_payment_ids"][0]
+        for over in ({"done_payment_ids": big_raw()["done_payment_ids"][1:], "ready_payment_ids": [ready], "orders_confirmed": 2999, "stock_after": 100000 - 2999}, {"stock_after": 100000 - 3002},
+                     {"compensations": 1}, {"dlq_messages": 1}, {"orders_confirmed": 2999}):
+            self.assertFalse(self.d.crash_verdict(self.d.crash_effects(big_raw(**over)), settled=True)["supported"], over)
+        self.assertFalse(self.d.crash_verdict(self.d.crash_effects(big_raw()), settled=False)["supported"])
 
     def test_r132_effects_verdict_needs_at_least_3000_committed_payments(self):
         ids = ["p%d" % i for i in range(2999)]
@@ -101,7 +109,8 @@ class HotrowVerdictR132Test(unittest.TestCase):
         self.d = load()
 
     @staticmethod
-    def app(cond=(3, 4), ledger=(0, 0), rate=200, achieved=(200, 200, 200, 200)):
+    def app(cond=(3, 4), ledger=(0, 0), rate=200, achieved=None):
+        achieved = achieved or (rate,) * 4
         names = [("flash", 1), ("cond", 1), ("flash", 2), ("cond", 2)]
         peaks = {("flash", 1): ledger[0], ("cond", 1): cond[0], ("flash", 2): ledger[1], ("cond", 2): cond[1]}
         return [{"arm": a, "pair": p, "lock_wait_peak": peaks[(a, p)], "confirmed_per_s": achieved[i], "target_rps": rate} for i, (a, p) in enumerate(names)]
