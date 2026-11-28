@@ -19,6 +19,8 @@ case "$KIND" in
   hotrow | circuit | hotrow-db | index-plan) export SERVERS=1 ;;
   *) sed -n '2,12p' "$0"; exit 2 ;;
 esac
+# 앞 실행이 2대로 떠 있었으면 집합 밖 백엔드(env.sh 의 stop_backends 는 SERVERS 대수만 멈춘다)가 시드 DB 에 붙은 채 남아 seed 의 DB 교체가 거절된다 - 세 백엔드와 nginx 를 모두 멈춘다
+docker stop nginx r119-measure-backend1-1 r119-measure-backend2-1 r119-measure-backend3-1 > /dev/null 2>&1 || true
 # 핫 로우는 r129 구동기의 hotrow 실행 그대로 - 쓰기 수만 기본 32 로 바꾼다
 if [ "$KIND" = hotrow ]; then
   export WRITERS="${WRITERS:-32}"
