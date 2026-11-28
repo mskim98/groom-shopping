@@ -61,11 +61,11 @@ start_diag() { # 폴더
 }
 write_meta() { # 키=값(JSON 값) 쌍들
   python3 - "$D/meta.json" "$RUNNAME" "$@" <<'PY'
-import json, subprocess, sys
+import json, os, subprocess, sys
 out, run = sys.argv[1:3]
 head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-# base_commit = 이 라운드의 기준(제품 코드는 R131 의 토큰 연결 · 쓰기 수 설정이 더해진 것), tooling_commit = 실행한 저장소의 HEAD
-m = {"run": run, "base_commit": "70c5f79", "tooling_commit": head}
+# base_commit = 이 라운드의 기준(환경 변수 BASE_COMMIT, 없으면 r131 의 70c5f79), tooling_commit = 실행한 저장소의 HEAD
+m = {"run": run, "base_commit": os.environ.get("BASE_COMMIT", "70c5f79"), "tooling_commit": head}
 for kv in sys.argv[3:]:
     k, v = kv.split("=", 1)
     m[k] = json.loads(v)

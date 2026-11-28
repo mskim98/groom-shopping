@@ -161,11 +161,23 @@ public class PaymentApplicationService {
         if (!payment.getAmountValue().equals(amount)) {
             throw new IllegalArgumentException("결제 금액이 일치하지 않습니다.");
         }
+        // 이 결제에 다른 PG 결제 키의 승인 요청이 이미 나가 있고 결과를 모르는 채 PENDING 이면 새 키로 Toss 를 부르지 않는다 - 앞 키가 승인됐을 수 있어 돈이 두 번 나간다
+        requireNoOtherAttempt(payment, paymentKey);
 
         // [1.5] 플래시 세일 상품 재고 예약 - 결제 진입 직전 재고를 먼저 잡아, 부족하면 Toss 호출 없이 즉시 실패(비용 절감).
         // Redis 가 실패하면 DB 모드로 전환해 조건부 UPDATE 로 예약한다(재고 검사를 건너뛰지 않는다). 이후 단계 실패 시 되돌린다.
         // 플래시가 아닌 상품은 여기서 아무것도 예약하지 않고 컨슈머 후처리의 조건부 UPDATE 가 판정한다
         List<PaymentApprovedEvent.ReservedItem> reservedItems = preReserveStock(payment.getId(), orderId);
+
+        // [1.8] 승인 요청 표시 - Toss 를 부르기 전에 payment_key · requested_at 을 독립 커밋으로 남긴다(상태는 PENDING 그대로).
+        // Toss 승인과 READY 커밋 사이에서 프로세스가 죽어도 PaymentPendingReconciler 가 이 표시로 결제를 찾아 같은 멱등키로 승인을 다시 확인한다
+        // 표시를 남기지 못하면 Toss 를 부르지 않고 선점만 되돌린다. 여기서는 FAILED 로 닫지 않는다 - 표시 충돌(다른 키)이면 앞 요청의 결제가 승인됐을 수 있다
+        try {
+            selfProvider.getObject().recordApprovalRequestInTx(payment.getId(), paymentKey);
+        } catch (RuntimeException markError) {
+            flashStockReservation.releaseBeforeRecord(payment.getId(), reservedItems);
+            throw markError;
+        }
 
         // [2] Toss 승인 API 호출 (Idempotency-Key: paymentKey → 재시도해도 이중 결제 없음)
         TossPaymentResponse response;
@@ -258,6 +270,31 @@ public class PaymentApplicationService {
 
         // [4] 컨슈머의 후처리 결과를 기다린다
         return awaitResult(payment.getId());
+    }
+
+    // 다른 PG 결제 키로 승인 요청이 나가 있는 PENDING 결제를 새 키로 확정하지 못하게 한다. 같은 키(다시 확정)는 통과한다
+    private static void requireNoOtherAttempt(Payment payment, String paymentKey) {
+        String marked = payment.getPaymentKeyValue();
+        if (payment.getStatus() == PaymentStatus.PENDING && marked != null && !marked.equals(paymentKey)) {
+            throw new IllegalArgumentException("이 주문의 이전 결제 시도를 아직 확인하고 있습니다. 잠시 후 다시 시도해주세요.");
+        }
+    }
+
+    /**
+     * 승인 요청 표시를 독립 트랜잭션으로 커밋한다 - PENDING 결제에 payment_key 와 requested_at 만 남긴다(상태 불변)
+     * 같은 키의 표시가 이미 있으면 요청 시각만 새로 남기고(기존처럼 Toss 를 다시 부른다), 다른 키의 표시가 있으면 거절한다(경쟁으로 앞선 요청이 먼저 남긴 경우)
+     * PENDING 이 아닌 결제는 아무것도 바꾸지 않는다 - READY 이후의 재확정은 기존 경로 그대로다
+     * 조건부 UPDATE 로 남겨 같은 키의 동시 확정이 낙관적 락 충돌로 지지 않는다(기존에도 둘 다 Toss 까지 가고 READY 기록에서 한 쪽이 멱등 응답으로 끝난다)
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordApprovalRequestInTx(UUID paymentId, String paymentKey) {
+        if (paymentRepository.markApprovalRequested(paymentId, paymentKey, LocalDateTime.now()) == 1) {
+            return;
+        }
+        // 영향 행 0 - PENDING 이 아니거나(그대로 진행) 다른 키의 표시가 있다(거절)
+        Payment payment = paymentRepository.findById(paymentId)
+                .orElseThrow(() -> new IllegalArgumentException("결제를 찾을 수 없습니다: " + paymentId));
+        requireNoOtherAttempt(payment, paymentKey);
     }
 
     // Outbox 적재 뒤 컨슈머가 끝내길 기다린다. 대기자를 등록한 뒤 Redis 완료 키를 한 번 읽고(등록 전에 끝난 컨슈머를 잡는다, DB 연결을 빌리지 않는다),
