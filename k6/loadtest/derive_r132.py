@@ -125,3 +125,69 @@ def lock_wait_stats(text):
     """0.2 초 표본 파일(한 줄 = 그 시점 Lock 대기 세션 수) -> 최댓값 · 평균 · 표본 수. 정수가 아닌 줄(오류 · 빈 줄)은 표본이 아니다"""
     v = [int(l) for l in text.splitlines() if l.strip().isdigit()]
     return {"peak": max(v) if v else None, "mean": round(sum(v) / len(v), 3) if v else None, "samples": len(v)}
+
+
+# ── 후속(R132-9): 승인됐는데 기록되지 않은 결제 ──────────────────────────
+ORPHAN_IDS_MAX = 20
+RECONCILE_RECORD_TAG = "[PAYMENT_PENDING_RECORDED]"
+
+
+def _confirm_orders(journal):
+    """PG 모의 요청 일지에서 승인 요청(POST …/v1/payments/confirm)마다 (주문 번호, 응답 코드) - 본문이 JSON 이 아니거나 주문 번호가 없는 요청은 건너뛴다"""
+    out = []
+    for e in journal.get("requests", []):
+        if not e["request"]["url"].endswith("/v1/payments/confirm"):
+            continue
+        try:
+            order = json.loads(e["request"]["body"]).get("orderId")
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if order:
+            out.append((order, e.get("response", {}).get("status")))
+    return out
+
+
+def pg_block(journal, done_order_ids):
+    """모의가 200 으로 답한 승인 요청의 서로 다른 주문 수(approved) · 그중 결제가 DONE 인 수 · DONE 이 아닌 수(orphans, 정리 뒤 읽는다) · 고아 주문 번호 최대 20개
+    journal = 일지가 몇 건을 쥐었는지(entries) · 모의가 센 총수(total) · 같은지(complete)를 함께 적는다 - 일지 상한에 잘린 실행이 숫자를 줄이는 것을 드러낸다"""
+    confirms = _confirm_orders(journal)
+    approved = {o for o, status in confirms if status == 200}
+    done = approved & set(done_order_ids)
+    orphans = sorted(approved - set(done_order_ids))
+    entries = len(journal.get("requests", []))
+    total = journal.get("meta", {}).get("total", entries)
+    return {"approved": len(approved), "approved_done": len(done), "orphans": len(orphans), "orphan_ids": orphans[:ORPHAN_IDS_MAX],
+            "journal": {"entries": entries, "total": total, "confirm_requests": len(confirms), "complete": entries == total}}
+
+
+_RECORDED = re.compile(r"\[PAYMENT_PENDING_RECORDED\][^\n]*?PaymentId: ([0-9a-f-]{36})")
+
+
+def reconciled(log_texts):
+    """대사기가 PENDING 결제를 READY 로 기록하며 남긴 로그 줄의 서로 다른 결제 수"""
+    return len({m for t in log_texts for m in _RECORDED.findall(t)})
+
+
+def parse_lag(describe_text, topic="payment-events"):
+    """kafka-consumer-groups --describe 출력에서 토픽의 랙 합. 읽기가 실패했거나(출력 없음 · 오류) 토픽 줄이 없거나 랙이 숫자가 아니면 None - 0 으로 속이지 않는다"""
+    lags = []
+    for line in describe_text.splitlines():
+        f = line.split()
+        if len(f) >= 6 and f[1] == topic and f[2].isdigit():
+            if not f[5].isdigit():
+                return None
+            lags.append(int(f[5]))
+    return sum(lags) if lags else None
+
+
+def queue_settled(pending_outbox, lag):
+    """큐가 비었다 - PENDING outbox 행이 0 이고 컨슈머 랙이 0. 어느 쪽이든 읽지 못했으면(None) 비었다고 하지 않는다"""
+    return pending_outbox == 0 and lag == 0
+
+
+def mock_confirm_mode(mappings):
+    """모의 설정(GET /__admin/mappings)에서 승인 호출에 맞는 첫 매핑의 지연(ms)과 응답 코드 - 없으면 둘 다 None"""
+    hit = next((m for m in mappings.get("mappings", []) if m["request"].get("method") == "POST" and m["request"].get("urlPath") == "/v1/payments/confirm"), None)
+    if not hit:
+        return {"delay_ms": None, "status": None}
+    return {"delay_ms": hit["response"].get("fixedDelayMilliseconds", 0), "status": hit["response"]["status"]}
