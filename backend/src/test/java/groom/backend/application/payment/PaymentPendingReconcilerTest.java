@@ -130,6 +130,8 @@ class PaymentPendingReconcilerTest {
     @DisplayName("미확정승인 - 표시가 나이보다 젊으면 건드리지 않고 PG 도 부르지 않는다")
     void 미확정승인_나이보다_젊은_표시는_건드리지_않고_PG를_부르지_않는다() {
         markRequested(10);
+        // 임대(updated_at)는 이미 풀린 상태로 둔다 - 표시 나이만으로 걸러지는지 보려는 것이다(임대가 막아 주면 나이 조건이 빠져도 통과한다)
+        jdbc.update("UPDATE payment SET updated_at = ? WHERE id = ?", java.time.LocalDateTime.now().minusMinutes(10), payment.getId());
 
         reconciler.reconcilePendingApprovals();
 
