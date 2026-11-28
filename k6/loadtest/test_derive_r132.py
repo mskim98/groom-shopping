@@ -35,8 +35,8 @@ class CrashEffectsR132Test(unittest.TestCase):
         self.assertEqual((e["committed"], e["done"], e["missing"], e["left_ready"], e["stock_drop"], e["duplicated_stock"]), (4, 4, 0, 0, 4, 0))
 
     def test_r132_effects_missing_is_committed_outbox_payments_minus_done_not_the_load_generator_answers(self):
-        # 부하 생성기는 4건 모두 200 을 받았다고 답했지만 outbox 행이 있는 결제 한 건이 DONE 이 아니다 - 빠진 것은 outbox 기준으로 센다
-        e = self.d.crash_effects(effects_raw(done_payment_ids=["p1", "p2", "p3"], ready_payment_ids=["p4"], orders_confirmed=3, stock_after=997, answered_ok=4))
+        # 부하 생성기는 5건 모두 200 을 받았다고 답했지만 outbox 행이 있는 결제 한 건이 DONE 이 아니다 - 빠진 것은 outbox 기준으로 센다
+        e = self.d.crash_effects(effects_raw(done_payment_ids=["p1", "p2", "p3"], ready_payment_ids=["p4"], orders_confirmed=3, stock_after=997, answered_ok=5))
         self.assertEqual((e["committed"], e["done"], e["missing"], e["left_ready"]), (4, 3, 1, 1))
 
     def test_r132_effects_committed_counts_each_payment_once_even_with_two_outbox_rows(self):
