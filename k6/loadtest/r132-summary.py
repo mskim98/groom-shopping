@@ -217,7 +217,7 @@ def circuit(raw, meta):
          "circuit": {"calls": fast + slow, "not_reached": fast, "reached": slow, "p95_ms_not_reached": p95("fastfail_latency"), "p95_ms_reached": p95("slowfail_latency"), "p95_ms_all": p95("confirm_latency"),
                      "classification": "script's own: an answer within FASTFAIL_MS (1500 ms) counts as not reached (circuit open, fast fail), a slower one as reached the PG (Toss)",
                      "confirm_latency_count": int(k6.get("confirm_latency", {}).get("count", 0)) if "count" in k6.get("confirm_latency", {}) else None},
-         "wiremock_confirm_requests": len(journal), "transitions": [l.split(" ", 1)[1][:160] if " " in l else l for l in lines(raw, "backend-cb.log")][:40],
+         "wiremock_confirm_requests": len(journal), "calls_not_in_mock_journal": fast + slow - len(journal), "transitions": [l.split(" ", 1)[1][:160] if " " in l else l for l in lines(raw, "backend-cb.log")][:40],
          "k6_script": "k6/scripts/circuit-breaker-test.js (its own VUS, DURATION and pacing)", "duration": meta["duration"], "vus": meta["vus"], "users": meta["users"],
          "mock_import": rd(raw, "mock-import.log").strip()[:200]}
     return s
