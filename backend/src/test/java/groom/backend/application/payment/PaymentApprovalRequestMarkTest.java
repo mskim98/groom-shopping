@@ -91,7 +91,7 @@ class PaymentApprovalRequestMarkTest {
     }
 
     @Test
-    @DisplayName("Toss 를 부르는 순간 결제 행에는 payment_key 와 requested_at 이 커밋돼 있고 상태는 아직 PENDING 이다")
+    @DisplayName("승인요청기록 - Toss 를 부르는 순간 결제 행에는 payment_key 와 requested_at 이 커밋돼 있고 상태는 아직 PENDING 이다")
     void 승인요청기록_Toss호출_시점에_키와_요청시각이_커밋돼_있고_PENDING이다() {
         AtomicReference<Map<String, Object>> atCall = new AtomicReference<>();
         given(tossPaymentClient.confirmPayment(any(), anyString())).willAnswer(invocation -> {
@@ -108,7 +108,7 @@ class PaymentApprovalRequestMarkTest {
     }
 
     @Test
-    @DisplayName("Toss 호출이 예외로 끝나도 승인 요청 표시(payment_key · requested_at)는 남는다")
+    @DisplayName("승인요청기록 - Toss 호출이 예외로 끝나도 승인 요청 표시(payment_key · requested_at)는 남는다")
     void 승인요청기록_Toss호출이_예외로_끝나도_표시는_남는다() {
         given(tossPaymentClient.confirmPayment(any(), anyString()))
                 .willThrow(new BusinessException(ErrorCode.PAYMENT_PG_REJECTED));
@@ -122,7 +122,7 @@ class PaymentApprovalRequestMarkTest {
     }
 
     @Test
-    @DisplayName("같은 키로 다시 확정하면 표시를 새로 남기고 기존처럼 Toss 를 부른다")
+    @DisplayName("승인요청기록 - 같은 키로 다시 확정하면 표시를 새로 남기고 기존처럼 Toss 를 부른다")
     void 승인요청기록_같은_키로_다시_확정하면_기존처럼_Toss를_부른다() {
         given(tossPaymentClient.confirmPayment(any(), anyString()))
                 .willReturn(PaymentFixture.tossResponse(paymentKey, PaymentFixture.PRICE));
@@ -138,7 +138,7 @@ class PaymentApprovalRequestMarkTest {
     }
 
     @Test
-    @DisplayName("승인 요청 표시가 다른 키로 남아 있는 PENDING 결제를 새 키로 확정하면 Toss 를 부르지 않고 이전 시도를 확인 중이라고 거절한다")
+    @DisplayName("승인요청기록 - 승인 요청 표시가 다른 키로 남아 있는 PENDING 결제를 새 키로 확정하면 Toss 를 부르지 않고 이전 시도를 확인 중이라고 거절한다")
     void 승인요청기록_다른_키의_표시가_남은_PENDING_결제는_Toss를_부르지_않고_거절한다() {
         String oldKey = "old-" + UUID.randomUUID();
         jdbc.update("UPDATE payment SET payment_key = ?, requested_at = now() - interval '1 minute' WHERE id = ?", oldKey, payment.getId());

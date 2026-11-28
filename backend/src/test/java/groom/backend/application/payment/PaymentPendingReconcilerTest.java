@@ -109,7 +109,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("표시가 나이보다 오래됐고 PG 가 같은 멱등키 재요청에 승인하면 READY 와 outbox 한 행이 된다")
+    @DisplayName("미확정승인 - 표시가 나이보다 오래됐고 PG 가 같은 멱등키 재요청에 승인하면 READY 와 outbox 한 행이 된다")
     void 미확정승인_나이보다_오래된_표시는_같은_키로_다시_승인받아_READY와_outbox_한_행이_된다() {
         markRequested(600);
         given(tossPaymentClient.confirmPayment(any(), anyString())).willReturn(approved());
@@ -127,7 +127,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("표시가 나이보다 젊으면 건드리지 않고 PG 도 부르지 않는다")
+    @DisplayName("미확정승인 - 표시가 나이보다 젊으면 건드리지 않고 PG 도 부르지 않는다")
     void 미확정승인_나이보다_젊은_표시는_건드리지_않고_PG를_부르지_않는다() {
         markRequested(10);
 
@@ -139,7 +139,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("승인 요청 표시가 없는 PENDING 결제는 건드리지 않는다")
+    @DisplayName("미확정승인 - 승인 요청 표시가 없는 PENDING 결제는 건드리지 않는다")
     void 미확정승인_표시가_없는_PENDING_결제는_건드리지_않는다() {
         jdbc.update("UPDATE payment SET updated_at = now() - interval '1 hour' WHERE id = ?", payment.getId());
 
@@ -150,7 +150,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("PG 가 확정 거절하면 확정 경로의 실패 처리(FAILED)로 끝나고 outbox 행은 없다")
+    @DisplayName("미확정승인 - PG 가 확정 거절하면 확정 경로의 실패 처리(FAILED)로 끝나고 outbox 행은 없다")
     void 미확정승인_PG가_확정_거절하면_FAILED이고_outbox_행이_없다() {
         markRequested(600);
         given(tossPaymentClient.confirmPayment(any(), anyString())).willThrow(new BusinessException(ErrorCode.PAYMENT_PG_REJECTED));
@@ -164,7 +164,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("PG 시간 초과 · 서킷 열림 · 격벽 가득이면 PENDING 과 표시를 그대로 두고 다음 회차로 넘긴다")
+    @DisplayName("미확정승인 - PG 시간 초과 · 서킷 열림 · 격벽 가득이면 PENDING 과 표시를 그대로 두고 다음 회차로 넘긴다")
     void 미확정승인_시간초과_서킷열림_격벽가득이면_PENDING과_표시를_그대로_둔다() {
         for (RuntimeException failure : List.<RuntimeException>of(
                 new BusinessException(ErrorCode.PAYMENT_PG_TIMEOUT), new TossCircuitOpenException(), new TossBulkheadFullException())) {
@@ -183,7 +183,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("PG 호출 중에 클라이언트 재확정이 먼저 READY 로 만들었어도 outbox 는 한 행이다")
+    @DisplayName("미확정승인 - PG 호출 중에 클라이언트 재확정이 먼저 READY 로 만들었어도 outbox 는 한 행이다")
     void 미확정승인_그사이_재확정이_READY로_만들었어도_outbox는_한_행이다() {
         markRequested(600);
         given(tossPaymentClient.confirmPayment(any(), anyString())).willAnswer(invocation -> {
@@ -199,7 +199,7 @@ class PaymentPendingReconcilerTest {
     }
 
     @Test
-    @DisplayName("한 번 집은 결제는 주기 안에 다시 집지 않는다")
+    @DisplayName("미확정승인 - 한 번 집은 결제는 주기 안에 다시 집지 않는다")
     void 미확정승인_한번_집은_결제는_다음_주기_전에는_다시_집지_않는다() {
         markRequested(600);
         given(tossPaymentClient.confirmPayment(any(), anyString())).willThrow(new BusinessException(ErrorCode.PAYMENT_PG_TIMEOUT));
