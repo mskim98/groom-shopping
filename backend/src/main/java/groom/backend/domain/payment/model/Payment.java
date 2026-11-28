@@ -265,6 +265,16 @@ public class Payment {
         return this.taxExemptionAmount != null ? this.taxExemptionAmount.getValue() : null;
     }
 
+    // 승인 요청 표시 - Toss 를 부르기 전에 PG 결제 키와 요청 시각을 남긴다. 상태는 PENDING 그대로다(새 상태 없음)
+    // 프로세스가 Toss 승인과 READY 커밋 사이에서 죽어도 이 표시로 PENDING 결제를 찾아 같은 멱등키로 승인을 다시 확인한다
+    public void markApprovalRequested(String paymentKey) {
+        if (this.status != PaymentStatus.PENDING) {
+            throw new IllegalStateException("PENDING 이 아닌 결제는 승인 요청 표시를 남기지 않는다: " + this.status);
+        }
+        this.paymentKey = PaymentKey.of(paymentKey);
+        this.requestedAt = LocalDateTime.now();
+    }
+
     // 비즈니스 로직: 결제 준비 상태로 변경
     public void ready(String paymentKey) {
         PaymentStateTransition.validate(this.status, PaymentStatus.READY);

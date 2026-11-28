@@ -39,6 +39,20 @@ public class PaymentRepositoryImpl implements PaymentRepository {
             RETURNING p.*
             """;
 
+    // PENDING 대사의 선점 - READY 대사와 같은 모양이다(MATERIALIZED CTE 로 고른 행만 FOR UPDATE SKIP LOCKED 로 집고 같은 문장에서 updated_at 을 올려 임대한다)
+    // 승인 요청 표시가 없는 PENDING(주문만 만들고 결제하지 않은 행)은 대상이 아니다 - V28 의 부분 인덱스가 표시 있는 PENDING 행만 담는다
+    private static final String CLAIM_STALE_PENDING_SQL = """
+            WITH picked AS MATERIALIZED (
+                SELECT id FROM payment
+                WHERE status = 'PENDING' AND requested_at IS NOT NULL AND requested_at < :requestedBefore AND updated_at < :leasedBefore
+                ORDER BY requested_at ASC
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED)
+            UPDATE payment p SET updated_at = now()
+            FROM picked WHERE p.id = picked.id
+            RETURNING p.*
+            """;
+
     @Override
     public Payment save(Payment payment) {
         return springDataPaymentRepository.save(payment);
@@ -80,6 +94,17 @@ public class PaymentRepositoryImpl implements PaymentRepository {
     public List<Payment> findStaleReady(LocalDateTime cutoff, int limit) {
         return entityManager.createNativeQuery(CLAIM_STALE_READY_SQL, Payment.class)
                 .setParameter("cutoff", cutoff)
+                .setParameter("limit", limit)
+                .getResultList();
+    }
+
+    @Override
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public List<Payment> findStalePending(LocalDateTime requestedBefore, LocalDateTime leasedBefore, int limit) {
+        return entityManager.createNativeQuery(CLAIM_STALE_PENDING_SQL, Payment.class)
+                .setParameter("requestedBefore", requestedBefore)
+                .setParameter("leasedBefore", leasedBefore)
                 .setParameter("limit", limit)
                 .getResultList();
     }

@@ -29,6 +29,10 @@ public interface PaymentRepository {
     // 집는 즉시 updated_at 을 갱신하므로 같은 결제를 여러 인스턴스가 동시에 집지 않는다(다음 stale 기준 시간 동안 다시 나오지 않는다)
     List<Payment> findStaleReady(LocalDateTime cutoff, int limit);
 
+    // 승인 요청 표시(requested_at)가 requestedBefore 보다 오래됐고 임대(updated_at)가 leasedBefore 보다 오래된 PENDING 결제를 오래된 순으로 limit 건 집는다. PENDING 대사용
+    // 집는 즉시 updated_at 을 갱신하므로 같은 결제를 여러 인스턴스가 동시에 집지 않는다(임대 시간 동안 다시 나오지 않는다)
+    List<Payment> findStalePending(LocalDateTime requestedBefore, LocalDateTime leasedBefore, int limit);
+
     void delete(Payment payment);
 
     void deleteById(UUID id);
