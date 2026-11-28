@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import groom.backend.application.product.ProductStockRedisRepository;
 import groom.backend.common.exception.BusinessException;
@@ -133,5 +135,19 @@ class PaymentApprovalRequestMarkTest {
         assertThat(fixture.statusOf(payment.getId())).isEqualTo("READY");
         assertThat(row().get("payment_key")).isEqualTo(paymentKey);
         assertThat(row().get("requested_at")).as("확정이 표시 시각을 새로 남긴다(READY 로 가며 갱신)").isNotEqualTo(firstMark);
+    }
+
+    @Test
+    @DisplayName("승인 요청 표시가 다른 키로 남아 있는 PENDING 결제를 새 키로 확정하면 Toss 를 부르지 않고 이전 시도를 확인 중이라고 거절한다")
+    void 승인요청기록_다른_키의_표시가_남은_PENDING_결제는_Toss를_부르지_않고_거절한다() {
+        String oldKey = "old-" + UUID.randomUUID();
+        jdbc.update("UPDATE payment SET payment_key = ?, requested_at = now() - interval '1 minute' WHERE id = ?", oldKey, payment.getId());
+
+        assertThatThrownBy(() -> ConfirmAsOwner.confirm(paymentApplicationService, payment, paymentKey, PaymentFixture.PRICE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("이전 결제 시도");
+
+        verify(tossPaymentClient, never()).confirmPayment(any(), anyString());
+        assertThat(row()).containsEntry("status", "PENDING").containsEntry("payment_key", oldKey);
     }
 }
