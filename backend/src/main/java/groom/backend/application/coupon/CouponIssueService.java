@@ -30,6 +30,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.Caching;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,6 +56,8 @@ public class CouponIssueService {
     public static final String COUPON_LIST_CACHE_NAME = "user-coupons-list-cache";
     // 현재 다른 도메인과 같은 레디스를 공유하므로, 키 접두사(coupon-item-cache::)를 붙여 도메인 구분
     public static final String CACHE_PREFIX = COUPON_ITEM_CACHE_NAME + "::";
+    // 단건 쿠폰 캐시의 만료 - 목록 조회와 할인 계산이 같은 값을 쓴다
+    private static final Duration ITEM_CACHE_TTL = Duration.ofMinutes(60);
 
     // private final 의존성들 : 스프링이 생성자로 주입(제어의 역전)하고,
     // 외부에서 바꿀 수 없게 막아(private final) 서비스가 항상 같은 협력 객체를 안전하게 쓰도록 한다.
@@ -94,7 +97,7 @@ public class CouponIssueService {
             // MSET 적용 시 TTL 지정 불가능
             for (CouponIssueResponse r : responses) {
                 String key = CACHE_PREFIX + r.getCouponIssueId();
-                couponCacheTemplate.opsForValue().set(key, r, Duration.ofMinutes(60)); // TTL 적용, 1시간
+                couponCacheTemplate.opsForValue().set(key, r, ITEM_CACHE_TTL); // TTL 적용, 1시간
             }
         }
 
@@ -129,20 +132,30 @@ public class CouponIssueService {
      */
     public Integer calculateDiscount(List<Long> couponIssueIdList, Long userId, Integer cost) {
 
+        // 같은 발급 쿠폰이 두 번 오면 아래 순회에서 할인이 두 번 더해진다
+        if (couponIssueIdList.stream().distinct().count() != couponIssueIdList.size()) {
+            throw new BusinessException(ErrorCode.COUPON_INVALID_POLICY, "같은 쿠폰을 두 번 사용할 수 없습니다.");
+        }
+
         // 1. 캐시에서 MGET (Multi-Get)
         List<String> cacheKeys = couponIssueIdList.stream()
                 .map(id -> CACHE_PREFIX + id)
                 .collect(Collectors.toList());
 
-        // MGET 실행 (1번의 Redis 통신)
-        List<CouponIssueResponse> cachedList = couponCacheTemplate.opsForValue().multiGet(cacheKeys);
+        // MGET 실행 (1번의 Redis 통신). 캐시가 끊기면 전부 미스로 보고 DB 에서 읽는다 - 캐시 장애로 주문이 실패하지 않게 한다
+        List<CouponIssueResponse> cachedList = null;
+        try {
+            cachedList = couponCacheTemplate.opsForValue().multiGet(cacheKeys);
+        } catch (DataAccessException e) {
+            log.warn("[COUPON_CACHE_READ_FAILED] DB 에서 읽음 - ids: {}, error: {}", couponIssueIdList, e.toString());
+        }
 
         Map<Long, CouponIssueResponse> couponMap = new HashMap<>(); // (Key: couponIssueId)
         List<Long> cacheMissIds = new ArrayList<>(); // 캐시에 없던 ID 목록
 
         // 2. 캐시 히트/미스 분리
         for (int i = 0; i < couponIssueIdList.size(); i++) {
-            CouponIssueResponse couponDto = cachedList.get(i);
+            CouponIssueResponse couponDto = cachedList == null ? null : cachedList.get(i);
             Long couponIssueId = couponIssueIdList.get(i);
 
             if (couponDto != null) {
@@ -171,10 +184,11 @@ public class CouponIssueService {
                 cacheWriteMap.put(CACHE_PREFIX + issue.getId(), dto);
             }
 
-            if (!cacheWriteMap.isEmpty()) {
-                // MSET 실행 (1번의 Redis 통신)
-                couponCacheTemplate.opsForValue().multiSet(cacheWriteMap);
-                // (필요시 TTL 설정 로직 추가)
+            // MSET 은 만료를 걸 수 없어 키가 영원히 남는다 - 목록 조회(searchMyCoupon)와 같은 1시간 만료로 한 건씩 쓴다
+            try {
+                cacheWriteMap.forEach((key, dto) -> couponCacheTemplate.opsForValue().set(key, dto, ITEM_CACHE_TTL));
+            } catch (DataAccessException e) {
+                log.warn("[COUPON_CACHE_WRITE_FAILED] ids: {}, error: {}", cacheMissIds, e.toString());
             }
         }
 
@@ -199,13 +213,22 @@ public class CouponIssueService {
             DiscountContext context = CouponContextMapper.from(couponDto, cost);
             DiscountPolicy discountPolicy = discountPolicyFactory.getDiscountStrategy(couponDto.getCouponType());
 
-            if (discountPolicy instanceof DiscountSinglePolicy) {
+            // 1장 전용 정책은 2장 이상일 때만 거절한다(1장이면 아래에서 그 정책으로 계산한다)
+            if (discountPolicy instanceof DiscountSinglePolicy && couponIssueIdList.size() > 1) {
                 throw new BusinessException(ErrorCode.COUPON_INVALID_POLICY, "단일 사용 전용 쿠폰은 여러 개 사용할 수 없습니다.");
             } else if (discountPolicy instanceof DiscountAmountMultiPolicy) {
                 amount.add(context);
             } else if (discountPolicy instanceof DiscountPercentMultiPolicy) {
                 percent.add(context);
             }
+        }
+
+        // 1장이면 그 쿠폰의 정책을 그대로 쓴다 - 1장 전용 정책(최소 금액 · 최대 할인)도 여기서 계산된다
+        if (couponIssueIdList.size() == 1) {
+            CouponIssueResponse only = couponMap.get(couponIssueIdList.get(0));
+            int discount = discountPolicyFactory.getDiscountStrategy(only.getCouponType())
+                    .calculateDiscount(CouponContextMapper.from(only, cost));
+            return Math.min(cost, discount);
         }
 
         // 6. 최종 할인액 계산

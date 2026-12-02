@@ -69,6 +69,9 @@ class CouponIssueServiceIntegrationTest {
     @Autowired
     private RedisTemplate<String, String> redisTemplate;
 
+    @Autowired
+    private RedisTemplate<String, CouponIssueResponse> couponCacheTemplate;
+
     // 케이스마다 만든 쿠폰의 Redis 키를 tearDown 에서 지우기 위해 모은다
     private final List<Long> touchedCouponIds = new ArrayList<>();
 
@@ -548,6 +551,49 @@ class CouponIssueServiceIntegrationTest {
                     assertThat(businessException.getErrorCode()).isEqualTo(ErrorCode.COUPON_EXPIRED);
                     assertThat(businessException.getMessage()).contains("쿠폰 사용일이 만료되었습니다");
                 });
+    }
+
+    // 주문은 쿠폰 1장도 다건 계산 경로로 넘긴다 - 1장만 쓸 수 있는 정책(최소 금액 · 최대 할인)이 "여러 개" 로 거절되면 안 된다
+    @Test
+    @DisplayName("할인 금액 계산 - 1장 전용 쿠폰(MIN_COST_AMOUNT)을 1장 쓰면 계산된다")
+    void calculateDiscount_singleUseCouponAlone() {
+        Coupon minCost = couponRepository.save(Coupon.builder()
+                .name("최소 금액 쿠폰").description("1만원 넘으면 2천원")
+                .quantity(10L).amount(2000).minimumCost(10000)
+                .type(CouponType.MIN_COST_AMOUNT).expireDate(LocalDate.now().plusDays(30))
+                .build());
+        warmUp(minCost);
+        CouponIssueResponse issued = issue(minCost.getId(), testUser);
+
+        Integer discount = couponIssueService.calculateDiscount(issued.getCouponIssueId(), testUser.getId(), 15000);
+
+        assertThat(discount).isEqualTo(2000);
+    }
+
+    // 캐시 미스 경로가 쓴 단건 캐시 키는 만료가 있어야 한다(만료 없이 쓰면 키가 영원히 남는다)
+    @Test
+    @DisplayName("할인 금액 계산 - 캐시 미스로 채운 단건 키에 만료가 걸린다")
+    void calculateDiscount_cacheMissWritesWithTtl() {
+        CouponIssueResponse issued = issue(activeCoupon.getId(), testUser);
+        String key = CouponIssueService.CACHE_PREFIX + issued.getCouponIssueId();
+        couponCacheTemplate.delete(key);
+
+        couponIssueService.calculateDiscount(issued.getCouponIssueId(), testUser.getId(), 10000);
+
+        assertThat(couponCacheTemplate.hasKey(key)).isTrue();
+        assertThat(couponCacheTemplate.getExpire(key)).isPositive();
+    }
+
+    // 같은 발급 쿠폰 번호가 두 번 오면 할인이 두 번 더해지면 안 된다
+    @Test
+    @DisplayName("할인 금액 계산 실패 - 같은 쿠폰 번호 중복")
+    void calculateDiscount_duplicateIdsRejected() {
+        CouponIssueResponse issued = issue(activeCoupon.getId(), testUser);
+        Long id = issued.getCouponIssueId();
+
+        assertThatThrownBy(() -> couponIssueService.calculateDiscount(List.of(id, id), testUser.getId(), 10000))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).getErrorCode()).isEqualTo(ErrorCode.COUPON_INVALID_POLICY));
     }
 
     // 쿠폰 사용 정상 흐름 테스트
