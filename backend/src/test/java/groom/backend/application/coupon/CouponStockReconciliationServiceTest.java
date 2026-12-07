@@ -8,14 +8,17 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import groom.backend.application.coupon.strategy.CouponIssueStrategySelector;
 import groom.backend.domain.coupon.model.entity.Coupon;
 import groom.backend.domain.coupon.model.enums.CouponType;
 import groom.backend.domain.coupon.repository.CouponIssueRepository;
 import groom.backend.domain.coupon.repository.CouponRepository;
+import groom.backend.infrastructure.kafka.KafkaLagReader;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.LocalDate;
 import java.util.List;
@@ -50,13 +53,65 @@ class CouponStockReconciliationServiceTest {
     private CouponStockRedisRepository couponStockRedisRepository;
     @Mock
     private RedissonClient redissonClient;
+    @Mock
+    private KafkaLagReader kafkaLagReader;
+    @Mock
+    private CouponIssueStrategySelector strategySelector;
 
     private CouponStockReconciliationService service;
 
     @BeforeEach
     void setUp() {
         service = new CouponStockReconciliationService(couponRepository, couponIssueRepository,
-                couponStockRedisRepository, redissonClient, new SimpleMeterRegistry());
+                couponStockRedisRepository, redissonClient, new SimpleMeterRegistry(), kafkaLagReader, strategySelector);
+        // 아래 스트림 길이 케이스의 전제. kafka 케이스는 전략을 바꿔 둔다
+        lenient().when(strategySelector.currentName()).thenReturn("stream");
+    }
+
+    @Test
+    @DisplayName("kafka 전략은 쿠폰 파티션의 랙이 남아 있으면 고아 예약을 회수하지 않는다")
+    void kafka_랙이_있으면_회수하지_않는다() {
+        given(strategySelector.currentName()).willReturn("kafka");
+        고아_예약이_하나_있는_종료_쿠폰();
+        given(kafkaLagReader.lagOfKey("coupon-issue-requests", "coupon-issue-group", "1")).willReturn(5L);
+
+        assertThat(service.reconcileCoupon(coupon(1L, 40L, false, LocalDate.now().plusDays(10))).orphansRemoved())
+                .isZero();
+
+        verify(couponStockRedisRepository, never()).removeIssuedUsers(anyLong(), anyCollection());
+        verify(couponStockRedisRepository, never()).streamLength(anyLong());
+    }
+
+    @Test
+    @DisplayName("kafka 전략은 랙이 0 이면 랙을 먼저 읽은 뒤 고아 예약을 회수한다")
+    void kafka_랙이_0이면_회수한다() {
+        given(strategySelector.currentName()).willReturn("kafka");
+        고아_예약이_하나_있는_종료_쿠폰();
+        명단과_확정_행을_읽는다();
+        given(kafkaLagReader.lagOfKey("coupon-issue-requests", "coupon-issue-group", "1")).willReturn(0L);
+
+        assertThat(service.reconcileCoupon(coupon(1L, 40L, false, LocalDate.now().plusDays(10))).orphansRemoved())
+                .isEqualTo(1);
+
+        InOrder order = inOrder(kafkaLagReader, couponStockRedisRepository, couponIssueRepository);
+        order.verify(kafkaLagReader).lagOfKey("coupon-issue-requests", "coupon-issue-group", "1");
+        order.verify(couponStockRedisRepository).getIssuedUsers(1L);
+        order.verify(couponIssueRepository).findUserIdsByCouponId(1L);
+        verify(couponStockRedisRepository).removeIssuedUsers(1L, List.of(3L));
+        verify(couponStockRedisRepository, never()).streamLength(anyLong());
+    }
+
+    @Test
+    @DisplayName("kafka 랙을 읽지 못하면(-1) 회수하지 않는다")
+    void kafka_랙을_못_읽으면_회수하지_않는다() {
+        given(strategySelector.currentName()).willReturn("kafka");
+        고아_예약이_하나_있는_종료_쿠폰();
+        given(kafkaLagReader.lagOfKey("coupon-issue-requests", "coupon-issue-group", "1")).willReturn(-1L);
+
+        assertThat(service.reconcileCoupon(coupon(1L, 40L, false, LocalDate.now().plusDays(10))).orphansRemoved())
+                .isZero();
+
+        verify(couponStockRedisRepository, never()).removeIssuedUsers(anyLong(), anyCollection());
     }
 
     private Coupon coupon(long id, long quantity, boolean active, LocalDate expire) {

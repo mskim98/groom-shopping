@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import groom.backend.application.coupon.CouponStockRedisRepository;
 import groom.backend.domain.auth.entity.User;
+import groom.backend.infrastructure.coupon.CouponKafkaConsumer;
 import groom.backend.infrastructure.coupon.CouponStreamConsumer;
 import groom.backend.domain.auth.enums.Grade;
 import groom.backend.domain.auth.enums.Role;
@@ -38,6 +39,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.kafka.test.utils.ContainerTestUtils;
 
 /**
  * 전 발급 전략이 지켜야 하는 불변식을 같은 단언으로 검증한다 (실 PostgreSQL + Redis 필요)
@@ -65,6 +68,8 @@ class CouponIssueStrategyContractTest {
     @Autowired
     private CouponStreamConsumer streamConsumer;
     @Autowired
+    private KafkaListenerEndpointRegistry listenerRegistry;
+    @Autowired
     private CouponRepository couponRepository;
     @Autowired
     private CouponIssueRepository couponIssueRepository;
@@ -76,15 +81,19 @@ class CouponIssueStrategyContractTest {
     private Long couponId;
     private final List<User> users = new ArrayList<>();
 
-    // stream 전략은 접수만 하고 확정은 컨슈머 루프가 한다. 시험 설정은 루프를 자동으로 켜지 않으므로 여기서 켠다
+    // stream · kafka 전략은 접수만 하고 확정은 컨슈머가 한다. 시험 설정은 둘 다 자동으로 켜지 않으므로 여기서 켠다
     @BeforeAll
-    void startStreamConsumer() {
+    void startConsumers() {
         streamConsumer.start();
+        var kafkaListener = listenerRegistry.getListenerContainer(CouponKafkaConsumer.LISTENER_ID);
+        kafkaListener.start();
+        ContainerTestUtils.waitForAssignment(kafkaListener, 4);
     }
 
     @AfterAll
-    void stopStreamConsumer() {
+    void stopConsumers() {
         streamConsumer.stop();
+        listenerRegistry.getListenerContainer(CouponKafkaConsumer.LISTENER_ID).stop();
     }
 
     // 파라미터 공급자가 인스턴스 메서드라 주입받은 빈 목록을 그대로 쓸 수 있다

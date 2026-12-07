@@ -213,7 +213,9 @@ class CouponRecoveryWiringTest {
         RLock lock = mock(RLock.class);
         given(redisson.getLock("coupon:reconcile:lock")).willReturn(lock);
         CouponStockReconciliationService service = new CouponStockReconciliationService(
-                couponRepository, couponIssueRepository, stockRepository, redisson, new SimpleMeterRegistry());
+                couponRepository, couponIssueRepository, stockRepository, redisson, new SimpleMeterRegistry(),
+                mock(groom.backend.infrastructure.kafka.KafkaLagReader.class),
+                mock(groom.backend.application.coupon.strategy.CouponIssueStrategySelector.class));
 
         Method scheduled = Arrays.stream(CouponStockReconciliationService.class.getDeclaredMethods())
                 .filter(m -> m.isAnnotationPresent(Scheduled.class))
