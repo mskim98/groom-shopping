@@ -1,6 +1,7 @@
 package groom.backend.application.coupon;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import groom.backend.application.coupon.strategy.CouponIssueResult;
 import groom.backend.application.coupon.strategy.CouponIssueStrategySelector;
@@ -13,6 +14,7 @@ import groom.backend.infrastructure.coupon.CouponKafkaConsumer;
 import groom.backend.infrastructure.coupon.CouponStreamConsumer;
 import groom.backend.interfaces.auth.persistence.SpringDataUserRepository;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -31,6 +33,7 @@ import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabas
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.test.utils.ContainerTestUtils;
 import org.springframework.test.annotation.DirtiesContext;
@@ -67,6 +70,8 @@ class CouponKafkaIssueIntegrationTest {
     private StringRedisTemplate redis;
     @Autowired
     private MeterRegistry meters;
+    @Autowired
+    private KafkaTemplate<String, String> couponIssueKafkaTemplate;
     @Value("${spring.kafka.bootstrap-servers}")
     private String bootstrapServers;
     @Value("${coupon.issue.kafka.partitions:4}")
@@ -127,6 +132,28 @@ class CouponKafkaIssueIntegrationTest {
         assertThat(couponIssueRepository.countByCoupon_Id(couponId)).isEqualTo(50L);
         assertThat(stockRepository.getStock(couponId)).isZero();
         assertThat(fallbacks() - fallbacksBefore).as("컨슈머 대신 요청 스레드가 넣은 수").isZero();
+    }
+
+    @Test
+    @DisplayName("저장이 계속 던지는 요청은 재시도를 다 쓴 뒤 DLQ 에 남고 예약을 되돌려 FAILED 가 된다")
+    void consume_계속_실패하는_요청은_마감한다() {
+        Long couponId = fixture.coupon(10);
+        stockRepository.initStock(couponId, 10L);
+        // 없는 사용자라 INSERT 가 외래 키 위반으로 매번 던진다
+        long ghost = Long.MAX_VALUE - couponId;
+        String requestId = fixture.requestId();
+        stockRepository.reserve(couponId, ghost, requestId);
+
+        try (CouponKafkaTopicTail dlq = new CouponKafkaTopicTail(bootstrapServers, "coupon-issue-dlq")) {
+            couponIssueKafkaTemplate.send("coupon-issue-requests", String.valueOf(couponId),
+                    "{\"requestId\":\"" + requestId + "\",\"couponId\":" + couponId + ",\"userId\":" + ghost + "}");
+
+            assertThat(dlq.recordsOf(String.valueOf(couponId), 1)).hasSize(1);
+        }
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(fixture.status(requestId))
+                .isEqualTo(CouponIssueStatus.FAILED_PREFIX + "SERVER_ERROR"));
+        assertThat(stockRepository.getStock(couponId)).isEqualTo(10L);
+        assertThat(stockRepository.getIssuedUsers(couponId)).isEmpty();
     }
 
     @Test

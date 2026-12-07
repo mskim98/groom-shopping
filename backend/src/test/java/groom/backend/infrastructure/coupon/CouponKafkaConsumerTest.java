@@ -239,6 +239,23 @@ class CouponKafkaConsumerTest {
     }
 
     @Test
+    @DisplayName("재시도를 다 쓴 배치에 이미 마감한 요청이 섞여 있으면 그 상태 · 재고 · 명단을 건드리지 않는다")
+    void abandon_이미_마감한_요청은_그대로_둔다() {
+        Long user = fixture.user();
+        batchWriter.insertAll(couponId, Map.of(user, fixture.requestId()));
+        String duplicate = fixture.requestId();
+        ConsumerRecord<String, String> record = accepted(couponId, user, duplicate);
+        consumer.consume(List.of(record));
+        String verdict = fixture.status(duplicate);
+
+        consumer.abandon(record, new IllegalStateException("같은 배치의 다른 쿠폰이 실패"));
+
+        assertThat(fixture.status(duplicate)).isEqualTo(verdict);
+        assertThat(stockRepository.getStock(couponId)).isEqualTo(10L);
+        assertThat(stockRepository.getIssuedUsers(couponId)).containsExactly(String.valueOf(user));
+    }
+
+    @Test
     @DisplayName("재시도를 다 쓴 레코드는 DLQ 로 보내고 예약을 되돌려 FAILED 로 남긴다 - 행이 이미 있으면 SUCCESS 다")
     void abandon_예약을_되돌리고_커밋된_요청은_성공이다() {
         List<Long> users = fixture.users(2);
