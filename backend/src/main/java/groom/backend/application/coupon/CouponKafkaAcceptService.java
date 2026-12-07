@@ -5,11 +5,18 @@ import groom.backend.application.coupon.event.CouponIssueRequestEvent;
 import groom.backend.application.coupon.strategy.CouponIssueResult;
 import groom.backend.common.exception.ErrorCode;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SerializationException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.springframework.kafka.core.KafkaProducerException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
@@ -18,12 +25,15 @@ import org.springframework.stereotype.Service;
  *
  * <p>요청 스레드는 브로커의 답을 기다리지 않는다. 발행 실패는 세 갈래다
  * <ul>
- *   <li>{@code send} 가 던진다(메타데이터 · 버퍼 대기 max.block.ms 초과 등) - 레코드가 어디에도 없다.
- *       예약을 되돌리고 WAITING 을 지운 뒤 503 으로 답한다</li>
- *   <li>브로커의 확정 거절(레코드 크기 초과 등) - 브로커에 없다. 예약을 되돌리고 FAILED 로 남긴다</li>
- *   <li>시간 초과 같은 재시도 가능 오류 - <b>브로커가 기록하고 응답만 유실됐을 수 있다.</b> 되돌리면 컨슈머가 저장한 자리가
- *       한 번 더 팔린다. 같은 requestId 로 한 번 다시 보내고, 그래도 모르면 되돌리지 않고 대조 대상으로 표시한다. 대기 중인 요청은
- *       대기 상한 뒤 직접 넣고, 남은 예약은 종료 쿠폰의 고아 예약 회수가 정리한다</li>
+ *   <li>{@code send} 가 던진다 - 예약을 되돌리고 WAITING 을 지운 뒤 503 으로 답한다. 메타데이터 대기가 max.block.ms 를 넘으면
+ *       클라이언트는 실패한 future 를 주고, {@code KafkaTemplate} 이 이미 실패한 future 를 보고 던진다
+ *       (CouponKafkaSendFailureShapeTest). 이때 레코드는 보내진 적이 없다</li>
+ *   <li>비동기 실패 중 레코드가 로그에 없음이 원인으로 확정되는 것(크기 초과 · 잘못된 토픽 · 토픽/클러스터 권한 · 직렬화) -
+ *       예약을 되돌리고 FAILED 로 남긴다</li>
+ *   <li>그 밖의 모든 비동기 실패(시간 초과, 순서 번호 오류, 펜싱된 프로듀서 등) - <b>브로커가 기록했을 수 있다.</b> 재시도 불가
+ *       오류라도 기록되지 않았다는 뜻은 아니다. 되돌리면 컨슈머가 저장한 자리가 한 번 더 팔린다. 같은 requestId 로 한 번 다시 보내고,
+ *       그래도 모르면 되돌리지 않고 대조 대상으로 표시한다. 대기 중인 요청은 대기 상한 뒤 직접 넣고, 남은 예약은 종료 쿠폰의
+ *       고아 예약 회수가 정리한다</li>
  * </ul>
  */
 @Slf4j
@@ -87,7 +97,7 @@ public class CouponKafkaAcceptService {
     }
 
     private void onFailure(Request request, Throwable error, boolean resent) {
-        if (!resent && !outcomeUnknown(error)) {
+        if (!resent && neverWritten(error)) {
             log.error("[COUPON_PUBLISH_REJECTED] requestId={}, couponId={}, userId={}, error={}",
                     request.requestId(), request.couponId(), request.userId(), error.toString());
             release(request.couponId(), request.userId());
@@ -121,14 +131,17 @@ public class CouponKafkaAcceptService {
         }
     }
 
-    // 알 수 없으면 되돌리지 않는 쪽이다 - 되돌린 재고는 초과 발급이 되고, 되돌리지 않은 재고는 대조가 메우는 미달 발급이다
-    private static boolean outcomeUnknown(Throwable error) {
-        for (Throwable t = error; t != null && t != t.getCause(); t = t.getCause()) {
-            if (t instanceof RetriableException || t instanceof java.util.concurrent.TimeoutException) {
-                return true;
-            }
+    // 로그에 없음을 증명하는 원인만 true. 모르면 되돌리지 않는 쪽이다 - 되돌린 재고는 초과 발급이 되고, 되돌리지 않은 재고는
+    // 대조가 메우는 미달 발급이다
+    private static boolean neverWritten(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof KafkaProducerException || cause instanceof ExecutionException
+                || cause instanceof CompletionException) {
+            cause = cause.getCause();
         }
-        return false;
+        return cause instanceof RecordTooLargeException || cause instanceof InvalidTopicException
+                || cause instanceof TopicAuthorizationException || cause instanceof ClusterAuthorizationException
+                || cause instanceof SerializationException;
     }
 
     private void release(Long couponId, Long userId) {
