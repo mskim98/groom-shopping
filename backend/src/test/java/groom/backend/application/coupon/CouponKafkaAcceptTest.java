@@ -192,7 +192,7 @@ class CouponKafkaAcceptTest {
     }
 
     @Test
-    @DisplayName("다시 보낸 것까지 실패해도 되돌리지 않고 더 보내지 않는다 - 앞 전송이 브로커에 있을 수 있다")
+    @DisplayName("다시 보낸 것까지 실패해도 되돌리지 않고 더 보내지 않으며 대조 대상으로 표시한다 - 앞 전송이 브로커에 있을 수 있다")
     void enqueue_재전송_실패도_되돌리지_않는다() {
         when(broken.send(anyString(), anyString(), anyString()))
                 .thenReturn(failed(new TimeoutException("delivery")))
@@ -207,6 +207,10 @@ class CouponKafkaAcceptTest {
             assertReservationKept();
         });
         assertThat(fixture.status(result.requestId())).isEqualTo(CouponIssueStatus.WAITING);
+        String mark = result.requestId() + ":" + couponId + ":" + userId;
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(
+                redis.opsForSet().isMember("coupon:issue:publish-uncertain", mark)).isTrue());
+        redis.opsForSet().remove("coupon:issue:publish-uncertain", mark);
         redis.delete(CouponStockRedisRepository.statusKey(result.requestId()));
     }
 
