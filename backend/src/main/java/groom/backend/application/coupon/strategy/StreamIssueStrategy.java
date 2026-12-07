@@ -7,7 +7,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 기본 발급 방식 - 판정(선점)까지만 순서대로 하고 저장은 Redis Stream 뒤에서 병렬 컨슈머가 하며, 응답은 확정까지 기다려 동기로 돌려준다
+ * 선택 가능한 발급 방식({@code coupon.issue.strategy=stream}) - 판정(선점)까지만 순서대로 하고 저장은 Redis Stream 뒤에서 병렬 컨슈머가 하며, 응답은 확정까지 기다려 동기로 돌려준다
  *
  * <p>잠금이 없어진 것이 아니라 <b>저장의 위치</b>가 바뀌어 응답 경로에 필요 없어졌다.
  * 이 전략이 만지는 자원

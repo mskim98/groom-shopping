@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
@@ -108,7 +109,8 @@ class CouponKafkaWiringTest {
 
         var factory = config.couponIssueBatchListenerContainerFactory(selector("kafka"), mock(ObjectProvider.class));
 
-        assertThat(factory.createContainer("coupon-issue-requests").getConcurrency()).isEqualTo(4);
+        assertThat(((ConcurrentMessageListenerContainer<String, String>) factory.createContainer("coupon-issue-requests"))
+                .getConcurrency()).isEqualTo(4);
         assertThat(config.couponIssueRequestTopic().numPartitions()).isEqualTo(4);
         assertThat(factory.isBatchListener()).isTrue();
         KafkaListener listener = CouponKafkaConsumer.class.getMethod("consume", List.class)

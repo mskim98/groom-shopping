@@ -1,12 +1,10 @@
 package groom.backend.infrastructure.coupon;
 
-import groom.backend.application.coupon.CouponIssueBatchWriter;
-import groom.backend.application.coupon.CouponIssueBatchWriter.InsertOutcome;
-import groom.backend.application.coupon.CouponIssueSignal;
+import groom.backend.application.coupon.CouponIssueFinalizer;
 import groom.backend.application.coupon.CouponIssueStatus;
 import groom.backend.application.coupon.CouponRedisLatency;
 import groom.backend.application.coupon.CouponStockRedisRepository;
-import groom.backend.application.coupon.MyCouponCacheEvictor;
+import groom.backend.application.coupon.strategy.CouponIssueStrategySelector;
 import groom.backend.common.exception.ErrorCode;
 import groom.backend.domain.coupon.model.entity.Coupon;
 import groom.backend.domain.coupon.repository.CouponIssueRepository;
@@ -110,10 +108,9 @@ public class CouponStreamConsumer implements SmartLifecycle {
     private final CouponRepository couponRepository;
     private final CouponIssueRepository couponIssueRepository;
     private final CouponStockRedisRepository stockRepository;
-    private final CouponIssueBatchWriter batchWriter;
-    private final MyCouponCacheEvictor myCouponCacheEvictor;
+    private final CouponIssueFinalizer finalizer;
     private final CouponRedisLatency latency;
-    private final CouponIssueSignal signal;
+    private final CouponIssueStrategySelector strategySelector;
 
     // 인스턴스가 띄우는 컨슈머 스레드 수. 스레드마다 그룹 안에서 다른 이름으로 읽는다
     // 블로킹 읽기(XREADGROUP BLOCK)는 Lettuce 가 접수 Lua 의 공유 연결과 다른 전용 연결로 보낸다 - 읽는 동안 접수 명령이 기다리지 않는다
@@ -162,17 +159,15 @@ public class CouponStreamConsumer implements SmartLifecycle {
 
     public CouponStreamConsumer(StringRedisTemplate redis, CouponRepository couponRepository,
                                 CouponIssueRepository couponIssueRepository,
-                                CouponStockRedisRepository stockRepository, CouponIssueBatchWriter batchWriter,
-                                MyCouponCacheEvictor myCouponCacheEvictor, CouponRedisLatency latency,
-                                CouponIssueSignal signal) {
+                                CouponStockRedisRepository stockRepository, CouponIssueFinalizer finalizer,
+                                CouponRedisLatency latency, CouponIssueStrategySelector strategySelector) {
         this.redis = redis;
         this.couponRepository = couponRepository;
         this.couponIssueRepository = couponIssueRepository;
         this.stockRepository = stockRepository;
-        this.batchWriter = batchWriter;
-        this.myCouponCacheEvictor = myCouponCacheEvictor;
+        this.finalizer = finalizer;
         this.latency = latency;
-        this.signal = signal;
+        this.strategySelector = strategySelector;
     }
 
     // 호스트 이름과 프로세스 번호. 같은 호스트에서 재기동하면 이름이 바뀌어 옛 이름의 항목은 유휴 인수로 넘어온다
@@ -194,7 +189,8 @@ public class CouponStreamConsumer implements SmartLifecycle {
 
     @Override
     public boolean isAutoStartup() {
-        return enabled;
+        // kafka 전략에서는 읽지 않는다. db-lock 은 비동기 접수 엔드포인트가 스트림에 싣으므로 읽는다
+        return enabled && !"kafka".equals(strategySelector.currentName());
     }
 
     @Override
@@ -621,10 +617,7 @@ public class CouponStreamConsumer implements SmartLifecycle {
             log.error("[COUPON_STREAM_DEAD_LETTER] couponId={}, entryId={}, deliveries={}, fields={}",
                     couponId, stream.id(), entry.getValue(), stream.fields());
         }
-        latency.timed("consumer_status_write", "PIPELINE SET coupon-status", 0L, () -> stockRepository.setStatuses(statuses));
-        // 상태 키를 쓴 뒤 ack 전에 알린다 - 기다리는 요청이 신호를 받고 곧바로 키를 읽어도 서 있다
-        signal.publish(statuses);
-        committedUsers.forEach(myCouponCacheEvictor::evict);
+        finalizer.announce(statuses, committedUsers);
         ack(couponId, poison.keySet().stream().map(StreamEntry::id).toList());
     }
 
@@ -657,43 +650,9 @@ public class CouponStreamConsumer implements SmartLifecycle {
                     couponId, entry.id(), entry.fields());
         }
 
-        // 한 사용자에 항목이 둘이면 앞의 것만 넣는다. 뒤의 것은 소유하지 못해 아래에서 진짜 중복으로 떨어진다
-        Map<Long, String> requestIdByUser = new LinkedHashMap<>();
-        for (StreamEntry entry : readable) {
-            requestIdByUser.putIfAbsent(entry.userId(), entry.requestId());
-        }
-        InsertOutcome outcome = batchWriter.insertAll(couponId, requestIdByUser);
-
-        // 여기부터 커밋이 끝났다. 아래 단계가 실패해도 항목은 ack 되지 않아 재전달되고, 재전달은 멱등이다
-        Map<String, String> statuses = new LinkedHashMap<>();
-        List<Long> insertedUsers = new ArrayList<>();
-        for (StreamEntry entry : readable) {
-            Long userId = entry.userId();
-            String requestId = entry.requestId();
-            if (!outcome.couponUsable()) {
-                // 자리를 배정받았는데 쿠폰이 끝났거나 사라졌다. 되돌리지 않으면 아무도 못 받는 수량이 된다
-                stockRepository.rollbackIssue(couponId, userId);
-                statuses.put(requestId, CouponIssueStatus.FAILED_PREFIX + ErrorCode.COUPON_NOT_FOUND.name());
-            } else if (outcome.owned().contains(requestId)) {
-                statuses.put(requestId, CouponIssueStatus.SUCCESS);
-                insertedUsers.add(userId);
-            } else if (outcome.soldOut().contains(requestId)) {
-                // DB 경로와 섞여 Redis 재고가 실제보다 많았다. 자리와 명단을 되돌려 뒤 요청이 판정하게 한다
-                stockRepository.rollbackIssue(couponId, userId);
-                statuses.put(requestId, CouponIssueStatus.FAILED_PREFIX + ErrorCode.COUPON_OUT_OF_STOCK.name());
-            } else {
-                // 다른 요청이 이미 그 쿠폰의 행을 갖고 있다 = 진짜 중복이다
-                // 같은 requestId 의 행이면 owned 에 들어와 여기 오지 않는다 - 재전달에서 재고를 되돌리면 +1 씩 부푼다
-                // 발급자 명단에서는 빼지 않는다 - 빼면 게이트가 그를 다시 통과시켜 같은 실패를 반복한다
-                stockRepository.rollbackStockOnly(couponId);
-                log.warn("[COUPON_DUPLICATE_BLOCKED_BY_DB] couponId={}, userId={}", couponId, userId);
-                statuses.put(requestId, CouponIssueStatus.FAILED_PREFIX + ErrorCode.COUPON_ALREADY_ISSUED.name());
-            }
-        }
-        latency.timed("consumer_status_write", "PIPELINE SET coupon-status", 0L, () -> stockRepository.setStatuses(statuses));
-        // 커밋과 상태 키 기록이 끝난 뒤 ack 전에 알린다. 신호를 못 내도 기다리는 요청은 재확인 때 상태 키로 깬다
-        signal.publish(statuses);
-        insertedUsers.forEach(myCouponCacheEvictor::evict);
+        // 저장 · 최종 상태 · 완료 신호까지는 kafka 컨슈머와 같은 코드다. 던지면 아래 ack 에 닿지 않아 재전달된다
+        finalizer.confirm(couponId, readable.stream()
+                .map(entry -> new CouponIssueFinalizer.Request(entry.userId(), entry.requestId())).toList());
         ack(couponId, entries.stream().map(StreamEntry::id).toList());
     }
 

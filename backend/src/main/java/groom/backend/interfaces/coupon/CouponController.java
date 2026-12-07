@@ -4,7 +4,9 @@ import groom.backend.application.coupon.CouponAsyncIssueService;
 import groom.backend.application.coupon.CouponIssueService;
 import groom.backend.application.coupon.CouponIssueStatus;
 import groom.backend.application.coupon.strategy.CouponIssueResult;
+import groom.backend.application.coupon.strategy.CouponIssueStrategy;
 import groom.backend.application.coupon.strategy.CouponIssueStrategySelector;
+import groom.backend.application.coupon.strategy.KafkaIssueStrategy;
 import groom.backend.common.annotation.CheckPermission;
 import groom.backend.common.exception.BusinessException;
 import groom.backend.common.exception.ErrorCode;
@@ -104,7 +106,7 @@ public class CouponController {
           summary = "쿠폰 발급",
           description = """
           설정된 발급 전략으로 처리합니다.
-          stream 전략은 Redis 선점 뒤 확정 신호를 기다려 200 을 반환합니다. 기다림이 실패하면 요청 스레드가 직접 발급하고,
+          kafka(기본) · stream 전략은 Redis 선점 뒤 확정 신호를 기다려 200 을 반환합니다. 기다림이 실패하면 요청 스레드가 직접 발급하고,
           그 DB 저장까지 실패하면 503 입니다. 요청 스레드가 중단돼 확정을 못 기다린 경우만 202 + requestId 이고,
           그때는 상태 조회 API 로 확정 결과를 확인합니다.
           """
@@ -148,8 +150,8 @@ public class CouponController {
   @Operation(
           summary = "쿠폰 비동기 발급 (대규모 트래픽용)",
           description = """
-          접수 단계의 Redis 게이트를 통과한 요청만 요청 스트림에 적재하고 requestId 를 반환합니다(202 Accepted).
-          품절·중복이 확정된 요청은 스트림에 싣지 않고 즉시 409 로 거절합니다.
+          접수 단계의 Redis 게이트를 통과한 요청만 적재(kafka 전략은 요청 토픽, 그 밖은 Redis 요청 스트림)하고 requestId 를 반환합니다(202 Accepted).
+          품절·중복이 확정된 요청은 싣지 않고 즉시 409 로 거절합니다.
           저장은 컨슈머가 쿠폰 행 잠금 아래 배치로 하고, 처리 결과는 상태 조회 API 로 polling 합니다.
           Redis 가 끊기면 DB 행 잠금 경로가 그 자리에서 발급하고 200 을 반환합니다.
           """
@@ -158,7 +160,7 @@ public class CouponController {
           @ApiResponse(responseCode = "202", description = "요청 접수(처리 대기)"),
           @ApiResponse(responseCode = "200", description = "Redis 장애로 DB 경로가 발급 확정"),
           @ApiResponse(responseCode = "409", description = "접수 게이트 거절 - 품절(COUPON_OUT_OF_STOCK) 또는 중복(COUPON_ALREADY_ISSUED)"),
-          @ApiResponse(responseCode = "503", description = "재고 키 미초기화 - 판정 불가(COUPON_ISSUE_UNAVAILABLE)"),
+          @ApiResponse(responseCode = "503", description = "재고 키 미초기화 - 판정 불가, 또는 요청 발행 실패(COUPON_ISSUE_UNAVAILABLE)"),
           @ApiResponse(responseCode = "404", description = "존재하지 않는 쿠폰")
   })
   @PostMapping("/issue-async/{coupon_id}")
@@ -167,7 +169,11 @@ public class CouponController {
           @AuthenticationPrincipal(expression = "user") User user,
           @Parameter(description = "쿠폰 ID", example = "1")
           @PathVariable("coupon_id") Long couponId) {
-    CouponIssueResult result = couponAsyncIssueService.enqueue(couponId, user.getId());
+    // 고른 전략의 컨슈머만 뜨므로 접수도 같은 곳에 실어야 확정된다
+    CouponIssueStrategy strategy = issueStrategySelector.current();
+    CouponIssueResult result = strategy instanceof KafkaIssueStrategy kafka
+            ? kafka.accept(couponId, user.getId())
+            : couponAsyncIssueService.enqueue(couponId, user.getId());
     // 202 Accepted: "요청은 받았고 처리는 비동기로 진행 중". 대기 순번은 응답하지 않는다 -
     // 발급 판정은 컨슈머 도달 순서로 정해지므로, 큐에 적재된 순번을 돌려주면 지킬 수 없는 순서를 약속하게 된다.
     return switch (result.status()) {

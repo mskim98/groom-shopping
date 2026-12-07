@@ -17,6 +17,8 @@ import org.springframework.stereotype.Repository;
 /**
  * Redis 기반 쿠폰 재고 · 발급자 집합 · 요청 스트림 관리
  *
+ * <p>kafka 접수는 같은 게이트를 스트림 적재 없이 쓴다({@link #reserve}) - 요청은 Kafka 토픽에 실린다
+ *
  * <p>접수는 "중복 체크 → 재고 확인 → 차감 → 명단 등록 → 스트림 적재 → 상태 기록" 을 Lua 스크립트 한 번에 묶어
  * 서버 사이드에서 수행한다. 명령을 따로 보내면 원자성이 없어 재고만 깎이고 스트림에는 없는 요청이 생길 수 있다
  * <p>
@@ -88,6 +90,30 @@ public class CouponStockRedisRepository {
                     redis.call('SADD', KEYS[2], ARGV[1])
                     redis.call('XADD', KEYS[3], '*', 'userId', ARGV[1], 'requestId', ARGV[2])
                     redis.call('SET', KEYS[4], ARGV[4], 'EX', ARGV[3])
+                    return 1
+                    """,
+            Long.class
+    );
+
+    /**
+     * kafka 접수 Lua - {@link #ENQUEUE_SCRIPT} 에서 XADD 만 뺀 것. 반환 코드와 판정 순서가 같다
+     * KEYS[1]=재고 키, KEYS[2]=발급자 SET 키, KEYS[3]=상태 키, ARGV 는 접수 Lua 와 같다
+     */
+    private static final RedisScript<Long> RESERVE_SCRIPT = new DefaultRedisScript<>(
+            """
+                    if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
+                        return -1
+                    end
+                    local stock = tonumber(redis.call('GET', KEYS[1]))
+                    if stock == nil then
+                        return -2
+                    end
+                    if stock <= 0 then
+                        return 0
+                    end
+                    redis.call('DECR', KEYS[1])
+                    redis.call('SADD', KEYS[2], ARGV[1])
+                    redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[3])
                     return 1
                     """,
             Long.class
@@ -170,6 +196,24 @@ public class CouponStockRedisRepository {
         );
         Long result = redisTemplate.execute(ENQUEUE_SCRIPT, keys, userId.toString(), requestId,
                 String.valueOf(STATUS_TTL.toSeconds()), CouponIssueStatus.WAITING);
+        return toIssueResult(result);
+    }
+
+    /**
+     * kafka 접수의 게이트 - {@link #enqueue} 와 같은 판정 · 예약 · WAITING 기록이고 스트림에는 싣지 않는다
+     */
+    public IssueResult reserve(Long couponId, Long userId, String requestId) {
+        List<String> keys = List.of(stockKey(couponId), issuedUsersKey(couponId), statusKey(requestId));
+        return toIssueResult(redisTemplate.execute(RESERVE_SCRIPT, keys, userId.toString(), requestId,
+                String.valueOf(STATUS_TTL.toSeconds()), CouponIssueStatus.WAITING));
+    }
+
+    /** 요청이 어디에도 실리지 않아 requestId 를 클라이언트에게 주지 않을 때 WAITING 을 지운다 */
+    public void deleteStatus(String requestId) {
+        redisTemplate.delete(statusKey(requestId));
+    }
+
+    private static IssueResult toIssueResult(Long result) {
         if (result == null) {
             return IssueResult.NOT_INITIALIZED;
         }

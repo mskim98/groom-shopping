@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 스트림 컨슈머가 한 쿠폰의 한 배치를 한 트랜잭션으로 저장한다
+ * 컨슈머(kafka · stream)가 한 쿠폰의 한 배치를 한 트랜잭션으로 저장한다
  *
  * <p>트랜잭션은 {@code SELECT … FROM coupon WHERE id = ? FOR UPDATE} 로 쿠폰 행 잠금을 잡고 시작한다.
  * 잠금은 요청마다가 아니라 <b>배치마다 한 번</b>이다(최대 {@code coupon.issue.batch-size} 건).
