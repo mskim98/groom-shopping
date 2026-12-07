@@ -3,6 +3,7 @@ package groom.backend.infrastructure.coupon;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import groom.backend.application.coupon.CouponAsyncIssueService;
 import groom.backend.application.coupon.CouponIssueFinalizer;
 import groom.backend.application.coupon.CouponIssueStatus;
 import groom.backend.application.coupon.CouponKafkaAcceptService;
@@ -39,6 +40,7 @@ public class CouponKafkaConsumer {
     private final CouponIssueDlqProducer dlqProducer;
     private final CouponIssueRepository couponIssueRepository;
     private final CouponStockRedisRepository stockRepository;
+    private final CouponAsyncIssueService asyncIssueService;
 
     /** 레코드에서 읽어 낸 것. 못 읽은 항목은 null 이다 */
     private record Parsed(Long couponId, Long userId, String requestId, boolean wellFormed) {
@@ -83,12 +85,19 @@ public class CouponKafkaConsumer {
 
     /**
      * 재시도를 다 쓴 레코드를 마감한다. 행이 이미 커밋된 요청은 성공이고, 아니면 DLQ 에 남기고 예약을 되돌려 FAILED 로 둔다
+     * 오류 처리기는 배치의 레코드 전부를 넘기므로, 저장에 성공한 쿠폰에서 이미 품절 · 중복으로 마감한 요청은 건너뛴다 -
+     * 다시 되돌리면 중복 요청은 행이 있는 사용자가 명단에서 빠지고 재고가 한 번 더 오른다
      * DB 조회 · DLQ 전송 · Redis 가 던지면 그대로 올린다 - 오류 처리기가 배치를 다시 받아 아무것도 잃지 않는다
      */
     public void abandon(ConsumerRecord<?, ?> record, Exception cause) {
         @SuppressWarnings("unchecked")
         ConsumerRecord<String, String> raw = (ConsumerRecord<String, String>) record;
-        deadLetter(raw, parse(raw), "retries-exhausted: " + cause);
+        Parsed parsed = parse(raw);
+        if (parsed.requestId() != null
+                && asyncIssueService.getStatus(parsed.requestId()).startsWith(CouponIssueStatus.FAILED_PREFIX)) {
+            return;
+        }
+        deadLetter(raw, parsed, "retries-exhausted: " + cause);
     }
 
     private void deadLetter(ConsumerRecord<String, String> record, Parsed parsed, String reason) {
