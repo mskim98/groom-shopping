@@ -18,13 +18,24 @@ import groom.backend.interfaces.auth.persistence.SpringDataUserRepository;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.OutOfOrderSequenceException;
+import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,6 +43,7 @@ import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabas
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.KafkaException;
+import org.springframework.kafka.core.KafkaProducerException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 
@@ -91,8 +103,21 @@ class CouponKafkaAcceptTest {
         return new CouponKafkaAcceptService(asyncIssueService, broken, objectMapper, stockRepository, signal);
     }
 
+    // 비동기 실패는 spring-kafka 가 KafkaProducerException 으로 감싸 future 에 담는다
     private static CompletableFuture<SendResult<String, String>> failed(Throwable cause) {
-        return CompletableFuture.failedFuture(new KafkaException("Send failed", cause));
+        return CompletableFuture.failedFuture(new KafkaProducerException(
+                new ProducerRecord<>("coupon-issue-requests", "key", "value"), "Failed to send", cause));
+    }
+
+    static Stream<Throwable> neverWritten() {
+        return Stream.of(new RecordTooLargeException("too large"), new InvalidTopicException("bad topic"),
+                new TopicAuthorizationException("topic"), new ClusterAuthorizationException("cluster"),
+                new SerializationException("serialize"), new ExecutionException(new RecordTooLargeException("wrapped")));
+    }
+
+    static Stream<Throwable> mayHaveBeenWritten() {
+        return Stream.of(new OutOfOrderSequenceException("sequence"), new ProducerFencedException("fenced"),
+                new IllegalStateException("unexpected"));
     }
 
     private void assertReservationKept() {
@@ -226,6 +251,39 @@ class CouponKafkaAcceptTest {
                 .isEqualTo(CouponIssueStatus.FAILED_PREFIX + "SERVER_ERROR"));
         assertReservationReleased();
         verify(broken, times(1)).send(anyString(), anyString(), anyString());
+        redis.delete(CouponStockRedisRepository.statusKey(result.requestId()));
+    }
+
+    @ParameterizedTest(name = "로그에 없음이 확실한 원인은 되돌리고 FAILED 로 남긴다: {0}")
+    @MethodSource("neverWritten")
+    void enqueue_로그에_없는_원인은_되돌린다(Throwable cause) {
+        when(broken.send(anyString(), anyString(), anyString())).thenReturn(failed(cause));
+
+        CouponIssueResult result = serviceWithBrokenTemplate().enqueue(couponId, userId);
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(fixture.status(result.requestId()))
+                .isEqualTo(CouponIssueStatus.FAILED_PREFIX + "SERVER_ERROR"));
+        assertReservationReleased();
+        verify(broken, times(1)).send(anyString(), anyString(), anyString());
+        redis.delete(CouponStockRedisRepository.statusKey(result.requestId()));
+    }
+
+    @ParameterizedTest(name = "기록 여부를 증명하지 못하는 원인은 되돌리지 않고 같은 requestId 로 한 번 다시 보낸다: {0}")
+    @MethodSource("mayHaveBeenWritten")
+    void enqueue_기록_여부를_모르면_다시_보낸다(Throwable cause) {
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        when(broken.send(anyString(), anyString(), payload.capture()))
+                .thenReturn(failed(cause))
+                .thenReturn(new CompletableFuture<>());
+
+        CouponIssueResult result = serviceWithBrokenTemplate().enqueue(couponId, userId);
+
+        await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> verify(broken, times(2)).send(anyString(), anyString(), anyString()));
+        assertThat(payload.getAllValues()).hasSize(2).containsOnly(payload.getAllValues().get(0));
+        assertThat(requestIdOf(payload.getValue())).isEqualTo(result.requestId());
+        assertThat(fixture.status(result.requestId())).isEqualTo(CouponIssueStatus.WAITING);
+        assertReservationKept();
         redis.delete(CouponStockRedisRepository.statusKey(result.requestId()));
     }
 
