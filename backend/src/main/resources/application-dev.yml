@@ -191,11 +191,17 @@ redis:
 coupon:
   issue:
     # 발급 방식. 기동 시점에 고정된다
-    # stream(기본) - Lua 접수 → Redis Stream → 컨슈머 배치 저장, Redis 가 끊기면 DB 행 잠금 경로가 대신 발급한다
-    # db-lock      - 동기 엔드포인트가 DB 행 잠금으로만 발급한다(Redis 장애 때의 대체 경로와 같은 구현)
-    strategy: ${COUPON_ISSUE_STRATEGY:stream}
-    # 한 번에 읽어 한 트랜잭션(쿠폰 행 잠금 1 회)으로 넣는 건수의 상한
-    # 이 값은 목표치가 아니라 상한이다 - 평소 읽기는 그 순간 스트림에 쌓인 몇 행만 가져온다
+    # kafka(기본)  - Lua 접수 → Kafka 토픽 coupon-issue-requests(키 couponId) → 컨슈머 배치 저장, Redis 가 끊기면 DB 행 잠금 경로가 대신 발급한다
+    # stream       - Lua 접수 → Redis Stream → 컨슈머 배치 저장, Redis 장애 때는 kafka 와 같다
+    # db-lock      - 동기 엔드포인트가 DB 행 잠금으로만 발급한다(Redis 장애 때의 대체 경로와 같은 구현). 비동기 접수 엔드포인트는 stream 과 같다
+    # 전략을 바꿀 때는 앞 전략의 대기분(스트림 · 컨슈머 랙)이 0 인 것을 확인하고 바꾼다 - 고른 전략의 컨슈머만 읽는다
+    strategy: ${COUPON_ISSUE_STRATEGY:kafka}
+    kafka:
+      # 요청 토픽의 파티션 수 = 리스너 스레드 수. 이미 있는 토픽은 늘리기만 되고 줄지 않는다
+      # 파티션을 늘리면 couponId 가 놓이는 파티션이 바뀌므로 대기분이 0 일 때 늘린다
+      partitions: ${COUPON_ISSUE_KAFKA_PARTITIONS:4}
+    # 한 번에 읽는 건수의 상한. 쿠폰마다 한 트랜잭션(쿠폰 행 잠금 1 회)으로 넣는다
+    # 이 값은 목표치가 아니라 상한이다 - 평소 읽기는 그 순간 쌓인 몇 행만 가져온다
     batch-size: ${COUPON_ISSUE_BATCH_SIZE:500}
     # coupon.issue.stream.* 는 코드 기본값을 쓴다(시험이 덮어쓸 수 있게 여기 두지 않는다)
     #   claim-min-idle-ms 30000 · claim-interval-ms (claim-min-idle-ms 의 절반) · max-deliveries 3 · block-ms 1000 · refresh-ms 5000 · enabled true

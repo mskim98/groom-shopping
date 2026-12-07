@@ -1,8 +1,10 @@
 package groom.backend.application.coupon;
 
+import groom.backend.application.coupon.strategy.CouponIssueStrategySelector;
 import groom.backend.domain.coupon.model.entity.Coupon;
 import groom.backend.domain.coupon.repository.CouponIssueRepository;
 import groom.backend.domain.coupon.repository.CouponRepository;
+import groom.backend.infrastructure.kafka.KafkaLagReader;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.LocalDate;
@@ -56,6 +58,9 @@ public class CouponStockReconciliationService {
     private final CouponIssueRepository couponIssueRepository;
     private final CouponStockRedisRepository couponStockRedisRepository;
     private final RedissonClient redissonClient;
+    // kafka 전략의 확정 대기분은 스트림이 아니라 요청 토픽의 컨슈머 랙이다
+    private final KafkaLagReader kafkaLagReader;
+    private final CouponIssueStrategySelector strategySelector;
     private final Counter correctedCounter;
     private final Counter loosenedCounter;
     private final Counter orphanCounter;
@@ -68,11 +73,15 @@ public class CouponStockReconciliationService {
                                             CouponIssueRepository couponIssueRepository,
                                             CouponStockRedisRepository couponStockRedisRepository,
                                             RedissonClient redissonClient,
-                                            MeterRegistry meterRegistry) {
+                                            MeterRegistry meterRegistry,
+                                            KafkaLagReader kafkaLagReader,
+                                            CouponIssueStrategySelector strategySelector) {
         this.couponRepository = couponRepository;
         this.couponIssueRepository = couponIssueRepository;
         this.couponStockRedisRepository = couponStockRedisRepository;
         this.redissonClient = redissonClient;
+        this.kafkaLagReader = kafkaLagReader;
+        this.strategySelector = strategySelector;
         this.correctedCounter = Counter.builder("coupon.stock.reconcile.corrected")
                 .description("게이트가 좁아져 재고를 되돌린 횟수").register(meterRegistry);
         this.loosenedCounter = Counter.builder("coupon.stock.reconcile.loosened")
@@ -87,7 +96,7 @@ public class CouponStockReconciliationService {
     /**
      * 주기 실행 진입점. 기본 10분마다({@code coupon.reconcile.fixed-delay}, ISO-8601 기간) 돈다
      * 종료된 쿠폰만 대조하므로 진행 중 요청의 자리를 건드리지 않는다 - 진행 중 쿠폰은 {@link #reconcileCoupon} 이
-     * 처음에 걸러 내고, 종료된 쿠폰의 고아 예약 회수는 요청 스트림의 길이를 가장 먼저 읽어 0 일 때만 한다
+     * 처음에 걸러 내고, 종료된 쿠폰의 고아 예약 회수는 확정 대기분(stream 은 요청 스트림의 길이, kafka 는 컨슈머 랙)을 가장 먼저 읽어 0 일 때만 한다
      */
     @Scheduled(fixedDelayString = "${coupon.reconcile.fixed-delay:PT10M}",
             initialDelayString = "${coupon.reconcile.initial-delay-ms:60000}")
@@ -231,13 +240,17 @@ public class CouponStockReconciliationService {
     }
 
     private int removeOrphanReservations(Long couponId) {
+        // kafka 전략은 아래의 "스트림 길이" 자리에 쿠폰 파티션의 랙을 읽는다(커밋 뒤에야 오프셋이 넘어간다, 못 읽으면 -1 이라 건너뛴다)
         // 스트림 길이를 명단과 확정 행보다 먼저 읽는다. 명단과 확정 행을 읽은 뒤에 읽으면, 첫 읽기 때 스트림에 있던 요청이 그 사이 커밋되고
         // 길이가 0 으로 읽혀 "확정 행 목록에 없는 사용자" 가 방금 확정된 사용자인 채 명단에서 지워진다
         // 그러면 게이트가 그를 다시 통과시켜 같은 쿠폰을 한 번 더 받고 DB 유니크가 막으면서 재고가 +1 된다
         // 길이가 0 이 된 뒤에 읽은 확정 행에는 그 시점까지 커밋된 요청이 모두 들어 있다
         // 확정된 항목은 컨슈머가 ack 와 함께 스트림에서 지우므로 길이가 곧 확정 대기분이다
         // 건너뛴 회수는 다음 주기 대조가 스트림이 비었을 때 한다
-        long backlog = couponStockRedisRepository.streamLength(couponId);
+        long backlog = "kafka".equals(strategySelector.currentName())
+                ? kafkaLagReader.lagOfKey(CouponKafkaAcceptService.REQUEST_TOPIC,
+                        CouponKafkaAcceptService.CONSUMER_GROUP, String.valueOf(couponId))
+                : couponStockRedisRepository.streamLength(couponId);
         if (backlog != 0) {
             log.warn("[COUPON_RECONCILE_ORPHAN_SKIPPED_BACKLOG] couponId={}, backlog={} - 고아 예약 회수를 건너뛴다",
                     couponId, backlog);
