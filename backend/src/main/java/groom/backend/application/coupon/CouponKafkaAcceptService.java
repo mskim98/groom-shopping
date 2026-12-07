@@ -22,7 +22,7 @@ import org.springframework.stereotype.Service;
  *       예약을 되돌리고 WAITING 을 지운 뒤 503 으로 답한다</li>
  *   <li>브로커의 확정 거절(레코드 크기 초과 등) - 브로커에 없다. 예약을 되돌리고 FAILED 로 남긴다</li>
  *   <li>시간 초과 같은 재시도 가능 오류 - <b>브로커가 기록하고 응답만 유실됐을 수 있다.</b> 되돌리면 컨슈머가 저장한 자리가
- *       한 번 더 팔린다. 같은 requestId 로 한 번 다시 보내고, 그래도 모르면 되돌리지 않고 남긴다. 대기 중인 요청은
+ *       한 번 더 팔린다. 같은 requestId 로 한 번 다시 보내고, 그래도 모르면 되돌리지 않고 대조 대상으로 표시한다. 대기 중인 요청은
  *       대기 상한 뒤 직접 넣고, 남은 예약은 종료 쿠폰의 고아 예약 회수가 정리한다</li>
  * </ul>
  */
@@ -111,8 +111,14 @@ public class CouponKafkaAcceptService {
             }
         }
         // 다시 보낸 것이 거절돼도 같다 - 앞 전송이 브로커에 있을 수 있다
-        log.error("[COUPON_PUBLISH_UNCERTAIN] requestId={}, couponId={}, userId={}, error={} - 예약을 되돌리지 않고 남긴다",
+        log.error("[COUPON_PUBLISH_UNCERTAIN] requestId={}, couponId={}, userId={}, error={} - 예약을 되돌리지 않고 대조 대상으로 표시한다",
                 request.requestId(), request.couponId(), request.userId(), error.toString());
+        try {
+            stockRepository.markPublishUncertain(request.requestId(), request.couponId(), request.userId());
+        } catch (RuntimeException e) {
+            // 표시마저 못 남겼다. 종료 쿠폰의 고아 예약 회수가 마지막 안전망이다
+            log.error("[COUPON_PUBLISH_UNCERTAIN_MARK_FAILED] requestId={}, error={}", request.requestId(), e.toString());
+        }
     }
 
     // 알 수 없으면 되돌리지 않는 쪽이다 - 되돌린 재고는 초과 발급이 되고, 되돌리지 않은 재고는 대조가 메우는 미달 발급이다

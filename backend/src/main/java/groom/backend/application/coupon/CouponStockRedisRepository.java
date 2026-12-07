@@ -39,6 +39,9 @@ public class CouponStockRedisRepository {
     private static final String KEY_PREFIX = "coupon:{";
 
     private static final String STATUS_KEY_PREFIX = "coupon:issue:status:";
+    // 발행 결과를 끝내 모르는 요청의 표시(SET). 값은 requestId:couponId:userId - 재고를 되돌리지 못한 건을 조사할 때 본다
+    private static final String PUBLISH_UNCERTAIN_KEY = "coupon:issue:publish-uncertain";
+    private static final Duration PUBLISH_UNCERTAIN_TTL = Duration.ofDays(1);
     // 상태 키 만료. 클라이언트가 폴링하는 기간이고 지나면 UNKNOWN 으로 보인다
     private static final Duration STATUS_TTL = Duration.ofHours(1);
 
@@ -211,6 +214,15 @@ public class CouponStockRedisRepository {
     /** 요청이 어디에도 실리지 않아 requestId 를 클라이언트에게 주지 않을 때 WAITING 을 지운다 */
     public void deleteStatus(String requestId) {
         redisTemplate.delete(statusKey(requestId));
+    }
+
+    /**
+     * 발행 결과를 모르는 요청을 대조 대상으로 표시한다. 재고는 건드리지 않는다
+     * TTL 은 키 전체에 걸린다 - 표시가 들어올 때마다 갱신되므로 마지막 표시 하루 뒤에 사라진다
+     */
+    public void markPublishUncertain(String requestId, Long couponId, Long userId) {
+        redisTemplate.opsForSet().add(PUBLISH_UNCERTAIN_KEY, requestId + ":" + couponId + ":" + userId);
+        redisTemplate.expire(PUBLISH_UNCERTAIN_KEY, PUBLISH_UNCERTAIN_TTL);
     }
 
     private static IssueResult toIssueResult(Long result) {
