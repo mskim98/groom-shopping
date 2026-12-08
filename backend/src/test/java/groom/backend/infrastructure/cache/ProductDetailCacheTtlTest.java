@@ -1,0 +1,80 @@
+package groom.backend.infrastructure.cache;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import groom.backend.domain.product.model.enums.ProductCategory;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+
+// 상품 상세 캐시의 만료 시간 - 설정이 없을 때의 기본값(본문 L1 30초 · L2 5분, 수량 L1 1초)과, 수량이 본문과 따로 만료되는지. Spring 은 이 빈 하나만 띄운다
+@DisplayName("상품 상세 캐시 만료 시간")
+class ProductDetailCacheTtlTest {
+
+    private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
+    @SuppressWarnings("unchecked")
+    private final ValueOperations<String, String> values = mock(ValueOperations.class);
+    private final UUID id = UUID.randomUUID();
+
+    private AnnotationConfigApplicationContext start(Map<String, Object> properties) {
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", properties));
+        context.registerBean(StringRedisTemplate.class, () -> redis);
+        context.registerBean(JdbcTemplate.class, () -> mock(JdbcTemplate.class));
+        context.register(ProductDetailCache.class);
+        context.refresh();
+        return context;
+    }
+
+    private static Duration l1Ttl(ProductDetailCache cache, String field) {
+        Cache<?, ?> l1 = (Cache<?, ?>) ReflectionTestUtils.getField(cache, field);
+        return l1.policy().expireAfterWrite().orElseThrow().getExpiresAfter();
+    }
+
+    @Test
+    @DisplayName("설정이 없으면 본문은 L1 30초 · L2 5분, 수량 L1 은 1초다")
+    void 기본_만료는_본문_L1_30초_L2_5분_수량_1초다() {
+        try (AnnotationConfigApplicationContext context = start(Map.of())) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+
+            assertThat(l1Ttl(cache, "bodies")).isEqualTo(Duration.ofSeconds(30));
+            assertThat(l1Ttl(cache, "quantities")).isEqualTo(Duration.ofSeconds(1));
+            assertThat(ReflectionTestUtils.getField(ProductDetailCache.class, "VALUE_TTL")).isEqualTo(Duration.ofMinutes(5));
+        }
+    }
+
+    @Test
+    @DisplayName("수량은 수량 L1 만료 뒤 다시 읽고, 본문은 L1 에 남는다")
+    void 수량_L1_만료뒤_수량만_다시_읽는다() throws Exception {
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(ProductDetailCache.pointerKey(id))).thenReturn("1");
+        when(values.get(ProductDetailCache.valueKey(id, "1"))).thenReturn(new ObjectMapper()
+                .writeValueAsString(new ProductBody(id, "name", "desc", 1000, ProductCategory.GENERAL, null, false)));
+        when(values.get(ProductDetailCache.quantityKey(id))).thenReturn("5:DB", "3:DB");
+        try (AnnotationConfigApplicationContext context = start(Map.of(
+                "product.cache.l1-ttl-ms", "60000", "product.cache.quantity-l1-ttl-ms", "100"))) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            assertThat(cache.read(id, key -> Optional.empty()).orElseThrow().stock()).isEqualTo(5);
+
+            Thread.sleep(200);
+
+            assertThat(cache.read(id, key -> Optional.empty()).orElseThrow().stock()).isEqualTo(3);
+            verify(values, times(1)).get(ProductDetailCache.valueKey(id, "1"));
+        }
+    }
+}

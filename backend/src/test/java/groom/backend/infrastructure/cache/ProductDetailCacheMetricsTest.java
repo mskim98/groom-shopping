@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import groom.backend.domain.product.model.enums.ProductCategory;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Optional;
@@ -54,6 +55,20 @@ class ProductDetailCacheMetricsTest {
     private double count(String name) {
         Counter counter = registry.find(name).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    private double entries(String name) {
+        Gauge gauge = registry.find("product.detail.cache.l1.entries").tag("cache", name).gauge();
+        return gauge == null ? -1 : gauge.value();
+    }
+
+    @Test
+    @DisplayName("L1 에 담긴 본문 · 수량 항목 수를 게이지로 낸다")
+    void L1_항목수를_게이지로_낸다() {
+        read();
+
+        assertThat(entries("body")).isEqualTo(1);
+        assertThat(entries("quantity")).isEqualTo(1);
     }
 
     @Test
