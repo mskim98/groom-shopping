@@ -5,6 +5,9 @@ x-app: &app
   env_file:
     - ${R134_ENV_FILE:-/dev/null}
   image: ${BACKEND_IMAGE:-groom-backend}
+  environment:
+    # 도입 전 커밋은 스키마가 달라 자기 DB 를 쓴다(G1)
+    SPRING_DATASOURCE_URL: ${R134_DB_URL:-jdbc:postgresql://db:5432/shop_seed_m1}
 x-infra: &infra
   cpuset: "7-9"
 services:

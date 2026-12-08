@@ -3,10 +3,15 @@
 S1 = 'instance="backend1:8080",job="measure-backend"'
 
 
+def during(conds, expr):
+    """측정 실행(cond)이 요청을 보내는 시각만 남긴다 - 예열 · 앞 실행의 잔여 계열을 그리지 않는다"""
+    return f'({expr}) and on() count(max_over_time(k6_http_reqs_total{{cond=~"{conds}"}}[4s]))'
+
+
 def hit(level):
     h = f'sum(rate(product_detail_cache_{level}_hit_total[10s]))'
     m = f'sum(rate(product_detail_cache_{level}_miss_total[10s]))'
-    return f'100 * {h} / ({h} + {m})'
+    return during('after-1000', f'100 * {h} / ({h} + {m})')
 
 
 PANELS = {
@@ -18,7 +23,9 @@ PANELS = {
     93: {'title': 'L1 · L2 적중률 (%, 서버 2대 합, L1 만료 1초, 상세 조회 초당 2,000건)', 'unit': 'percent', 'calcs': ['mean', 'min'],
          'q': [(hit('l1'), 'L1 적중률'), (hit('l2'), 'L2 적중률(L1 부적중 중)')]},
     94: {'title': '상품 상세 조회 p95 응답 시간 (캐시 도입 전 · 후, 초당 2,000건)', 'unit': 's', 'calcs': ['max', 'mean'],
-         'q': [('max by (cond) (max_over_time(k6_http_req_duration_p95{cond=~"before|after-1000"}[4s]))', '{{cond}}')]},
+         'q': [('max(max_over_time(k6_http_req_duration_p95{cond="before"}[4s]))', '캐시 도입 전'),
+               ('max(max_over_time(k6_http_req_duration_p95{cond="after-1000"}[4s]))', '도입 후 (L1 1초)')]},
     95: {'title': 'Redis 처리 명령 수 (건/초, 캐시 도입 전 → 후)', 'unit': 'ops', 'calcs': ['max', 'mean'],
-         'q': [('sum(rate(redis_commands_processed_total[10s]))', 'Redis 명령')]},
+         'q': [(during('before', 'sum(rate(redis_commands_processed_total[10s]))'), '캐시 도입 전'),
+               (during('after-1000', 'sum(rate(redis_commands_processed_total[10s]))'), '도입 후 (L1 1초)')]},
 }

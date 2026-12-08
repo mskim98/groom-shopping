@@ -137,7 +137,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "100 * sum(rate(product_detail_cache_l1_hit_total[10s])) / (sum(rate(product_detail_cache_l1_hit_total[10s])) + sum(rate(product_detail_cache_l1_miss_total[10s])))",
+     "expr": "(100 * sum(rate(product_detail_cache_l1_hit_total[10s])) / (sum(rate(product_detail_cache_l1_hit_total[10s])) + sum(rate(product_detail_cache_l1_miss_total[10s])))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"after-1000\"}[4s]))",
      "legendFormat": "L1 적중률",
      "datasource": {
       "type": "prometheus",
@@ -146,7 +146,7 @@
     },
     {
      "refId": "B",
-     "expr": "100 * sum(rate(product_detail_cache_l2_hit_total[10s])) / (sum(rate(product_detail_cache_l2_hit_total[10s])) + sum(rate(product_detail_cache_l2_miss_total[10s])))",
+     "expr": "(100 * sum(rate(product_detail_cache_l2_hit_total[10s])) / (sum(rate(product_detail_cache_l2_hit_total[10s])) + sum(rate(product_detail_cache_l2_miss_total[10s])))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"after-1000\"}[4s]))",
      "legendFormat": "L2 적중률(L1 부적중 중)",
      "datasource": {
       "type": "prometheus",
@@ -201,8 +201,17 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "max by (cond) (max_over_time(k6_http_req_duration_p95{cond=~\"before|after-1000\"}[4s]))",
-     "legendFormat": "{{cond}}",
+     "expr": "max(max_over_time(k6_http_req_duration_p95{cond=\"before\"}[4s]))",
+     "legendFormat": "캐시 도입 전",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(max_over_time(k6_http_req_duration_p95{cond=\"after-1000\"}[4s]))",
+     "legendFormat": "도입 후 (L1 1초)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -256,8 +265,17 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(rate(redis_commands_processed_total[10s]))",
-     "legendFormat": "Redis 명령",
+     "expr": "(sum(rate(redis_commands_processed_total[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before\"}[4s]))",
+     "legendFormat": "캐시 도입 전",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(redis_commands_processed_total[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"after-1000\"}[4s]))",
+     "legendFormat": "도입 후 (L1 1초)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
