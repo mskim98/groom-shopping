@@ -11,12 +11,15 @@ def during(conds, expr):
 def hit(level):
     h = f'sum(rate(product_detail_cache_{level}_hit_total[10s]))'
     m = f'sum(rate(product_detail_cache_{level}_miss_total[10s]))'
-    return during('after-1000', f'100 * {h} / ({h} + {m})')
+    return during('l1-l2', f'100 * {h} / ({h} + {m})')
 
+
+# G9 비교 조건 (k6 cond 태그, 범례)
+G9_CONDS = (('before', '캐시 없음'), ('l1-only', 'L1 만'), ('l1-l2', 'L1+L2'))
 
 # (구간 표시 태그, 그 표시를 그릴 패널)
 ANNOTATIONS = [('G1', [11]), ('G1F', [12, 13]), ('G2', [21, 22]), ('G3', [31]), ('G4', [41]), ('G5-circuit', [51, 53]), ('G5-bulkhead', [52]),
-               ('G6', [61, 62]), ('G7', [71, 72]), ('G9', [91, 93, 94, 95])]
+               ('G6', [61, 62]), ('G7', [71, 72]), ('G9', [91, 93, 94, 95, 96])]
 
 
 _OFFSET = 'kafka_topic_partition_current_offset{topic="coupon-issue-requests"}'
@@ -79,12 +82,13 @@ PANELS = {
                (f'max(jvm_gc_live_data_size_bytes{{{S1}}})', 'GC 뒤 바닥값(old 영역)')]},
     92: {'title': '힙 덤프 retained 크기 상위 객체와 L1 캐시 (서버 1, 상품 50,040종 적재)', 'unit': 'bytes', 'type': 'bargauge',
          'q': [('sort_desc(r134_heap_retained_bytes)', '{{object}}')]},
-    93: {'title': 'L1 · L2 적중률 (%, 서버 2대 합, L1 만료 1초, 상세 조회 초당 2,000건)', 'unit': 'percent', 'calcs': ['mean', 'min'],
+    93: {'title': 'L1 · L2 적중률 (%, 서버 2대 합, 본문 L1 30초 · L2 5분, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 'percent', 'calcs': ['mean', 'min'],
          'q': [(hit('l1'), 'L1 적중률'), (hit('l2'), 'L2 적중률(L1 부적중 중)')]},
-    94: {'title': '상품 상세 조회 p95 응답 시간 (캐시 도입 전 · 후, 초당 2,000건)', 'unit': 's', 'calcs': ['max', 'mean'],
-         'q': [('max(max_over_time(k6_http_req_duration_p95{cond="before"}[4s]))', '캐시 도입 전'),
-               ('max(max_over_time(k6_http_req_duration_p95{cond="after-1000"}[4s]))', '도입 후 (L1 1초)')]},
-    95: {'title': 'Redis 처리 명령 수 (건/초, 캐시 도입 전 → 후)', 'unit': 'ops', 'calcs': ['max', 'mean'],
-         'q': [(during('before', 'sum(rate(redis_commands_processed_total[10s]))'), '캐시 도입 전'),
-               (during('after-1000', 'sum(rate(redis_commands_processed_total[10s]))'), '도입 후 (L1 1초)')]},
+    94: {'title': '상품 상세 조회 p95 응답 시간 (캐시 없음 · L1 만 · L1+L2, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 's', 'calcs': ['max', 'mean'],
+         'q': [(f'max(max_over_time(k6_http_req_duration_p95{{cond="{c}"}}[4s]))', n) for c, n in G9_CONDS]},
+    95: {'title': 'Redis 처리 명령 수 (건/초, 캐시 없음 → L1 만 → L1+L2, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 'ops', 'calcs': ['max', 'mean'],
+         'q': [(during(c, 'sum(rate(redis_commands_processed_total[10s]))'), n) for c, n in G9_CONDS]},
+    96: {'title': '앱 · DB CPU (%, 100 = 코어 1개, 캐시 없음 → L1 만 → L1+L2, 초당 4,000건)', 'unit': 'percent', 'calcs': ['mean', 'max'],
+         'q': [(during('before|l1-only|l1-l2', f'sum(r134_container_cpu_percent{{label=~"{m}"}})'), n)
+               for m, n in (('backend.', '앱 (서버 2대 합)'), ('db', 'DB'))]},
 }

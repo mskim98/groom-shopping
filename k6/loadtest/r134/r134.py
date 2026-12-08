@@ -106,8 +106,19 @@ def log_loop(counts):
         time.sleep(4)
 
 
+def cpu_loop(state):
+    """컨테이너 CPU(%, 100 = 코어 1개)를 docker stats 로 읽어 둔다 - 캐시 비교 캡처(G9)용"""
+    names = {'db': 'db', 'r119-measure-backend1-1': 'backend1', 'r119-measure-backend2-1': 'backend2', 'redis': 'redis', 'r134-k6': 'k6'}
+    while True:
+        r = subprocess.run(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.CPUPerc}}'], capture_output=True, text=True)
+        rows = [line.split() for line in r.stdout.splitlines()]
+        state['cpu'] = [f'r134_container_cpu_percent{{label="{names[n]}"}} {p.rstrip("%")}' for n, p in rows if n in names]
+        time.sleep(1)
+
+
 def exporter():
-    state = {'body': ''}
+    state = {'body': '', 'cpu': []}
+    threading.Thread(target=cpu_loop, args=(state,), daemon=True).start()
     counts = {name: 0 for name in LOG_EVENTS}
     threading.Thread(target=log_loop, args=(counts,), daemon=True).start()
 
@@ -140,7 +151,7 @@ def exporter():
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain; version=0.0.4')
             self.end_headers()
-            self.wfile.write(state['body'].encode())
+            self.wfile.write((state['body'] + ''.join(line + '\n' for line in state['cpu'])).encode())
 
         def log_message(self, *a):
             pass
