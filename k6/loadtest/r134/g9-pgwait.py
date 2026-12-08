@@ -11,8 +11,8 @@ SQL = """WITH s AS (SELECT state, coalesce(wait_event_type, 'CPU') t, coalesce(w
 SELECT (extract(epoch FROM statement_timestamp()) * 1000)::bigint, * FROM (SELECT * FROM s UNION ALL SELECT '_sample', '-', '-', 0) x \\watch 1
 """ % DB
 os.makedirs(f'{OUT}/g9b', exist_ok=True)
-p = subprocess.Popen(['docker', 'exec', '-i', 'db', 'psql', '-U', 'dev', '-d', 'postgres', '-X', '-At', '-F', '\t'], stdin=subprocess.PIPE,
-                     stdout=open(f'{OUT}/g9b/pgwait.tsv', 'a'), text=True)
-p.stdin.write(SQL)
-p.stdin.close()
-raise SystemExit(p.wait())
+# cold 회차는 db 를 재시작한다 - 끊기면 다시 붙는다
+while True:
+    subprocess.run(['docker', 'exec', '-i', 'db', 'psql', '-U', 'dev', '-d', 'postgres', '-X', '-At', '-F', '\t'], input=SQL,
+                   stdout=open(f'{OUT}/g9b/pgwait.tsv', 'a'), text=True)
+    time.sleep(1)
