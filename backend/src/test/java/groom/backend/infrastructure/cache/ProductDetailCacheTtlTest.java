@@ -29,7 +29,7 @@ import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
-// 상품 상세 캐시의 만료 시간 - 설정이 없을 때의 기본값(본문 L1 30초 · L2 5분, 수량 L1 1초)과, 수량이 본문과 따로 만료되는지. Spring 은 이 빈 하나만 띄운다
+// 상품 상세 캐시의 만료 시간 - 설정이 없을 때의 기본값(본문 L1 30초 · L2 5분, 수량 L1 30초, 플래시 REDIS 모드의 수량 L1 1초)과, 수량이 본문과 따로 만료되는지. Spring 은 이 빈 하나만 띄운다
 @DisplayName("상품 상세 캐시 만료 시간")
 class ProductDetailCacheTtlTest {
 
@@ -53,15 +53,79 @@ class ProductDetailCacheTtlTest {
         return l1.policy().expireAfterWrite().orElseThrow().getExpiresAfter();
     }
 
+    // 본문은 L2 에 있고 수량 L2 는 넘겨준 값을 차례로 돌려준다
+    private void givenProduct(boolean flashSale, String first, String... next) throws Exception {
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(ProductDetailCache.pointerKey(id))).thenReturn("1");
+        when(values.get(ProductDetailCache.valueKey(id, "1"))).thenReturn(new ObjectMapper()
+                .writeValueAsString(new ProductBody(id, "name", "desc", 1000, ProductCategory.GENERAL, null, flashSale)));
+        when(values.get(ProductDetailCache.quantityKey(id))).thenReturn(first, next);
+    }
+
+    private int stock(ProductDetailCache cache) {
+        return cache.read(id, key -> Optional.empty()).orElseThrow().stock();
+    }
+
     @Test
-    @DisplayName("설정이 없으면 본문은 L1 30초 · L2 5분, 수량 L1 은 1초다")
-    void 기본_만료는_본문_L1_30초_L2_5분_수량_1초다() {
+    @DisplayName("설정이 없으면 본문은 L1 30초 · L2 5분, 플래시가 아닌 상품의 수량 L1 은 30초다")
+    @SuppressWarnings("unchecked")
+    void 기본_만료는_본문_L1_30초_L2_5분_수량_30초다() throws Exception {
+        givenProduct(false, "5:REDIS");
         try (AnnotationConfigApplicationContext context = start(Map.of())) {
             ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            stock(cache);
 
+            Cache<UUID, ?> quantities = (Cache<UUID, ?>) ReflectionTestUtils.getField(cache, "quantities");
             assertThat(l1Ttl(cache, "bodies")).isEqualTo(Duration.ofSeconds(30));
-            assertThat(l1Ttl(cache, "quantities")).isEqualTo(Duration.ofSeconds(1));
+            assertThat(quantities.policy().expireVariably().orElseThrow().getExpiresAfter(id).orElseThrow())
+                    .isBetween(Duration.ofSeconds(29), Duration.ofSeconds(30));
             assertThat(ReflectionTestUtils.getField(ProductDetailCache.class, "VALUE_TTL")).isEqualTo(Duration.ofMinutes(5));
+        }
+    }
+
+    @Test
+    @DisplayName("플래시 REDIS 모드의 수량은 설정이 없어도 L1 에 1초만 남는다 - 살아 있는 재고 키가 없어 DB 값을 담았어도 같다")
+    void 플래시_REDIS_모드의_수량은_1초_뒤_다시_읽는다() throws Exception {
+        givenProduct(true, "10:REDIS");
+        when(values.get("product:stock:" + id)).thenReturn(null, "9");
+        try (AnnotationConfigApplicationContext context = start(Map.of())) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            assertThat(stock(cache)).isEqualTo(10);
+
+            Thread.sleep(1100);
+
+            assertThat(stock(cache)).isEqualTo(9);
+        }
+    }
+
+    @Test
+    @DisplayName("수량을 읽는 도중 무효화 메시지가 오면 그때 읽은 수량은 L1 에 남기지 않는다")
+    void 수량을_읽는_도중_무효화되면_L1_에_남기지_않는다() throws Exception {
+        givenProduct(false, "5:DB");
+        try (AnnotationConfigApplicationContext context = start(Map.of())) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            // 첫 읽기가 옛 수량을 가져오는 사이에 다른 서버의 재고 쓰기 알림이 도착한다
+            when(values.get(ProductDetailCache.quantityKey(id))).thenAnswer(invocation -> {
+                cache.onEvictMessage("quantity:" + id);
+                return "5:DB";
+            }).thenReturn("3:DB");
+
+            assertThat(stock(cache)).isEqualTo(5);
+            assertThat(stock(cache)).isEqualTo(3);
+        }
+    }
+
+    @Test
+    @DisplayName("본문 무효화 메시지는 수량 L1 도 비운다 - 플래시 여부가 바뀌면 수량의 만료 시간이 달라진다")
+    void 본문_무효화는_수량_L1_도_비운다() throws Exception {
+        givenProduct(false, "5:DB", "3:DB");
+        try (AnnotationConfigApplicationContext context = start(Map.of())) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            assertThat(stock(cache)).isEqualTo(5);
+
+            cache.onEvictMessage("body:" + id);
+
+            assertThat(stock(cache)).isEqualTo(3);
         }
     }
 

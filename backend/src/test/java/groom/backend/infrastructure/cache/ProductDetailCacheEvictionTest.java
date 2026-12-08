@@ -18,7 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 class ProductDetailCacheEvictionTest extends ProductCacheTestBase {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    // 본문 · 수량 L1 의 만료(30초 · 1초)보다 짧다 - 이 안에 새 값이 보이면 만료가 아니라 무효화다
+    // 본문 · 수량 L1 의 만료(둘 다 30초)보다 짧다 - 이 안에 새 값이 보이면 만료가 아니라 무효화다
     private static final Duration BEFORE_EXPIRY = Duration.ofMillis(500);
 
     @Autowired
