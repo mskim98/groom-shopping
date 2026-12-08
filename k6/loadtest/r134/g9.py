@@ -42,7 +42,11 @@ def snap():
     s = {n: total(m, f'product_detail_cache_{n}_total') for n in COUNTERS}
     s['redis_cmds'] = int([l for l in redis('info stats').splitlines() if l.startswith('total_commands_processed')][0].split(':')[1])
     stats = dict(l.split(':', 1) for l in redis('info commandstats').split() if l.startswith('cmdstat_'))
-    s['redis_get'] = int(stats.get('cmdstat_get', 'calls=0,').split('calls=')[1].split(',')[0])
+    calls = lambda name: int(stats.get(f'cmdstat_{name}', 'calls=0,').split('calls=')[1].split(',')[0])
+    s['redis_get'] = calls('get')
+    # 스크립트 안의 명령도 total_commands_processed 에 잡힌다 - 왕복 수는 스크립트 호출 수와 따로 본다
+    s['redis_script_calls'] = calls('eval') + calls('evalsha')
+    s['redis_set'] = calls('set')
     s['db_calls'] = int(psql("SELECT coalesce(sum(calls),0) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query ILIKE '%product%'"))
     # 그중 수량 조회(재고 · 재고 모드)만 - 나머지가 본문 조회
     s['db_qty_calls'] = int(psql("SELECT coalesce(sum(calls),0) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query ILIKE 'SELECT stock, stock_mode FROM product%'"))
