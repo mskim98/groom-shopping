@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 export R134_SERVERS="${1:?usage: g9q-mem.sh 2|8}"
 L2OFF=PRODUCT_CACHE_L2_ENABLED=false
 quiet() {
-  until ! ps -Ao command= | grep -qE '^grep -lIF|[r]etire-clean' && python3 -c "import sys, r134; b = r134.host_busy('out/quiet-top.txt'); print('소음', b) if b else None; sys.exit(1 if b else 0)"; do sleep 30; done
+  # Zoom 이 10% 를 넘게 쓰면(통화 중으로 봄) 부하를 시작하지 않는다 - 순간적으로 30% 아래로 내려간 틈에 통화를 방해하지 않게
+  until ! ps -Ao command= | grep -qE '^grep -lIF|[r]etire-clean' && ! ps -Ao pcpu=,command= | awk '$1 > 10 && /[z]oom\.us/ {found=1} END {exit !found}' && python3 -c "import sys, r134; b = r134.host_busy('out/quiet-top.txt'); print('소음', b) if b else None; sys.exit(1 if b else 0)"; do sleep 30; done
 }
 run() { # set label image 회차 cold env
   for attempt in 1 2 3 4 5 6; do
