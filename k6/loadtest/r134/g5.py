@@ -11,7 +11,7 @@ import wm
 from stack import *
 
 scenario, mode = sys.argv[1], sys.argv[2]
-runs = int(sys.argv[3]) if len(sys.argv) > 3 else 3
+runs = int(sys.argv[3]) if len(sys.argv) > 3 else 2
 # COUNT_BASED 창에서는 minimumNumberOfCalls 가 창 크기로 잘리므로 창도 함께 키운다(Ruling R134-10)
 OFF = ['RESILIENCE4J_CIRCUITBREAKER_INSTANCES_TOSS_MINIMUMNUMBEROFCALLS=100000',
        'RESILIENCE4J_CIRCUITBREAKER_INSTANCES_TOSS_SLIDINGWINDOWSIZE=100000',
@@ -19,7 +19,7 @@ OFF = ['RESILIENCE4J_CIRCUITBREAKER_INSTANCES_TOSS_MINIMUMNUMBEROFCALLS=100000',
        'CIRCUIT_SHARED_NAMES=', 'HTTP_CLIENT_TOSS_MAX_TOTAL=1000', 'HTTP_CLIENT_TOSS_MAX_PER_ROUTE=1000']
 # share 의 off 는 공유만 끈다(서킷은 켠 채) - 켬 · 끔의 차이가 공유 하나가 되도록
 env = (['CIRCUIT_SHARED_NAMES='] if scenario == 'share' else OFF) if mode == 'off' else []
-PRODUCT = psql("SELECT id FROM product WHERE is_active AND NOT flash_sale AND status='AVAILABLE' ORDER BY md5(id::text) DESC LIMIT 1")
+PRODUCT = psql("SELECT id FROM product WHERE is_active AND NOT flash_sale AND status='AVAILABLE' AND name LIKE 'Seed Product %' ORDER BY md5(id::text) DESC LIMIT 1")
 psql(f"UPDATE product SET stock=1000000 WHERE id='{PRODUCT}'")
 # bulkhead400 = 자리 대기 10초를 넘기는 부하(서버당 200건 동시 / 자리 60)에서 거절 수를 보기 위한 추가 조건
 STUB = {'circuit': (500, 5000), 'bulkhead': (200, 5000), 'bulkhead400': (200, 5000), 'share': (500, 300)}[scenario]
@@ -63,7 +63,9 @@ def low(expr, start, end):
 for i in range(1, runs + 1):
     # 회차마다 백엔드를 새로 만들어 회로 상태 · 지표 · 스레드를 처음부터
     redis('del cb:toss:open_until')
-    img = backends('groom-backend:after', env, tag=f'g5-{mode}', SPRING_THREADS_VIRTUAL_ENABLED='true' if mode == 'vt' else 'false')
+    reset_db()
+    psql(f"UPDATE product SET stock=1000000 WHERE id='{PRODUCT}'")
+    img = backends(os.environ.get('R134_AFTER_IMAGE', 'groom-backend:after-fix'), env, tag=f'g5-{mode}', SPRING_THREADS_VIRTUAL_ENABLED='true' if mode == 'vt' else 'false')
     wm.reset()
     wm.stub('confirm', *STUB)
     before = {}
@@ -101,6 +103,8 @@ for i in range(1, runs + 1):
                'tomcat_busy_max': peak('max by (instance) (tomcat_threads_busy_threads{job="measure-backend"})', s, e),
                'hikari_pending_max': peak('hikaricp_connections_pending{job="measure-backend"}', s, e),
                'bulkhead_in_use_max': peak('resilience4j_bulkhead_max_allowed_concurrent_calls{name="toss"} - resilience4j_bulkhead_available_concurrent_calls{name="toss"}', s, e)}
+        if mode == 'off':  # 끔 설정이 먹지 않은 실행은 실패 처리(R134-10)
+            assert row.get('not_permitted', 0) == 0 and row['pg_calls'] >= row['confirms'], row
         annotate('G5', s, e, f'{scenario} 격리 {dict(on="켬", off="끔", vt="켬 · 가상 스레드")[mode]} {i}회 (PG 5초 지연)')
     save('g5', row)
     print(json.dumps(row), flush=True)

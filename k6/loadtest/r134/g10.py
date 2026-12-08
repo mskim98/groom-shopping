@@ -7,7 +7,7 @@ import time
 
 from stack import *
 
-runs = int(sys.argv[1]) if len(sys.argv) > 1 else 3
+runs = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 RATE, HOLD = os.environ.get('G10_RATE', '50'), os.environ.get('G10_HOLD', '60')
 DROP = 'DROP INDEX IF EXISTS idx_product_name_trgm, idx_product_name_grams2, idx_product_category_id_desc'
 CREATE = ['CREATE INDEX IF NOT EXISTS idx_product_name_trgm ON product USING gin (lower(name) gin_trgm_ops)',
@@ -29,16 +29,15 @@ def switch(cond):
     psql('VACUUM (ANALYZE) product')
 
 
-psql("UPDATE users SET password=(SELECT password FROM users WHERE email='seed_1@test.com') WHERE email='admin@test.com'")
-backends('groom-backend:after', [], tag='g10')
 try:
-    clean()
-    switch('with')
-    run_k6('g10-warmup', 'k6/scripts/product-write-latency.js', f'{OUT}/g10/warmup', [f'RATE={RATE}', 'HOLD_S=20'])
     for i in range(1, runs + 1):
         for cond in ('without', 'with'):
-            clean()
+            reset_db()
+            psql("UPDATE users SET password=(SELECT password FROM users WHERE email='seed_1@test.com') WHERE email='admin@test.com'")
+            backends(os.environ.get('R134_AFTER_IMAGE', 'groom-backend:after-fix'), [], tag='g10')
             switch(cond)
+            run_k6('g10-warmup', 'k6/scripts/product-write-latency.js', f'{OUT}/g10/warmup', [f'RATE={RATE}', 'HOLD_S=20'])
+            clean()
             rows = int(psql('SELECT count(*) FROM product'))
             indexes = psql(INDEXES)
             time.sleep(8)
@@ -51,4 +50,3 @@ try:
             print(json.dumps(row), flush=True)
 finally:
     switch('with')
-    clean()

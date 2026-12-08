@@ -14,11 +14,11 @@ import wm
 from stack import *
 
 cond = sys.argv[1]
-runs = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+runs = int(sys.argv[2]) if len(sys.argv) > 2 else 2
 before_cond = cond == 'before'
-DB = 'shop_before7f' if before_cond else 'shop_seed_m1'
+DB = 'shop_before7f' if before_cond else os.environ.get('R134_DB', 'shop_seed_1m')
 # 도입 전 이미지는 7f306dd 에 상태 전이 PENDING -> DONE 한 줄을 더한 재구성본(Ruling R134-4) - 원본은 어떤 결제도 완료하지 못한다
-IMAGE = 'groom-backend:before-7f306dd-p' if before_cond else 'groom-backend:after'
+IMAGE = 'groom-backend:before-7f306dd-p' if before_cond else os.environ.get('R134_AFTER_IMAGE', 'groom-backend:after-fix')
 RPS, HOLD, KILLS, GAP, FIRST = int(os.environ.get('G1_RPS', '30')), int(os.environ.get('G1_HOLD', '240')), int(os.environ.get('G1_KILLS', '10')), 22, 25
 ORDERS = RPS * (HOLD + 5) + 100
 FIRST_RUN = int(os.environ.get('G1_FIRST_RUN', '1'))
@@ -93,7 +93,6 @@ def statuses(ids):
 env = dict(COUPON_ISSUE_STRATEGY='stream' if before_cond else 'kafka', R134_DB_URL=f'jdbc:postgresql://db:5432/{DB}')
 # 도입 전 커밋은 S3 클라이언트를 만들 때 값이 비면 기동에 실패한다 - 이 흐름은 S3 를 부르지 않으므로 가짜 값
 old_env = ['AWS_ACCESS_KEY=dummy-no-s3', 'AWS_SECRET_KEY=dummy-no-s3'] if before_cond else []
-img = backends(IMAGE, old_env, tag=f'g1-{cond}', **env)
 for i in range(FIRST_RUN, runs + 1):
     d = f'{OUT}/g1/{cond}-{i}'
     shutil.rmtree(d, ignore_errors=True)
@@ -104,9 +103,9 @@ for i in range(FIRST_RUN, runs + 1):
         if 'thread' in state:
             state['stop'].set()
             state['thread'].join()
-        for c in B:
-            sh(f'docker start {c}')
-        wait_healthy()
+        # 시도마다 DB 를 템플릿에서 다시 만들고 백엔드를 새로 띄운다(Ruling R134-12 · R134-14)
+        sh(f'bash k6/loadtest/reset-1m.sh {"reset-before7f" if before_cond else "reset"}')
+        state['img'] = backends(IMAGE, old_env, tag=f'g1-{cond}', **env)
         wm.reset()
         quiesce()
         k6_plain([f'ORDERS_COUNT={ORDERS}', 'ORDERS_FILE=/out/orders.json'], d)
@@ -156,7 +155,7 @@ for i in range(FIRST_RUN, runs + 1):
     st = statuses(ids)
     done_ids = psql(f"SELECT order_id FROM payment WHERE status='DONE' AND order_id IN ({in_list(ids)})", DB).split()
     k = run['custom']
-    row = {'cond': cond, 'run': i, 'image': img, 'host_noise': run.get('host_noise'), 'leftover_pg_orders': len(leftover), 'start_ms': run['start_ms'], 'load_end_ms': load_end, 'end_ms': now_ms(),
+    row = {'cond': cond, 'run': i, 'image': state['img'], 'host_noise': run.get('host_noise'), 'leftover_pg_orders': len(leftover), 'start_ms': run['start_ms'], 'load_end_ms': load_end, 'end_ms': now_ms(),
            'start_utc': run['start_utc'], 'end_utc': run['end_utc'], 'kills': len(state['kills']), 'kill_ms': [x['ms'] for x in state['kills']],
            'confirm_sent': k.get('endpoints', {}).get('confirm', {}), 'http_reqs': run['k6']['metrics']['http_reqs']['count'],
            'pg_calls': calls, 'pg_approved_orders': len(approved), 'done': len(done_ids), 'missing': len(approved - set(done_ids)),

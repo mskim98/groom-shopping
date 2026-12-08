@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""G1 DLQ · 되감기 경로 장애 주입 - 사용: g1-faults.py [repeats]  (도입 후 코드)
+"""G1 DLQ · 되감기 경로 장애 주입 - 사용: g1-faults.py [repeats(2)]  (도입 후 코드, 회차마다 DB 초기화)
 parse  : JSON 이 아닌 레코드 1건 → 재시도 없이 DLQ
 retry  : 초당 10건 확정 중에 paymentId 없는 레코드 1건(조회 단계에서 예외) → 1·2·4·8·16초 재시도 5회 뒤 DLQ
 rewind : 컨슈머를 공유 키로 잠시 세워 100건을 쌓고, payment 테이블 이름을 바꾼 채(DB 읽기 실패) 풀어 db-ledger 회로 → 되감기 · 정지, 30초 뒤 복구"""
@@ -13,7 +13,7 @@ import time
 import wm
 from stack import *
 
-repeats = int(sys.argv[1]) if len(sys.argv) > 1 else 3
+repeats = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 NET = '--cpuset-cpus 5-6 --user root --network r119-measure_app-network'
 
 
@@ -69,10 +69,12 @@ def wait(cond, limit, step=1):
     return round(time.time() - t0, 1)
 
 
-backends('groom-backend:after', [], tag='g1f')
-wm.reset()
-wm.stub('confirm', 200, 300)
 for i in range(1, repeats + 1):
+    reset_db()
+    backends(os.environ.get('R134_AFTER_IMAGE', 'groom-backend:after-fix'), [], tag='g1f')
+    time.sleep(20)  # 시드의 미발행 Outbox 가 소비된 뒤에 시작한다
+    wm.reset()
+    wm.stub('confirm', 200, 300)
     start = now_ms()
     time.sleep(8)
     # parse
