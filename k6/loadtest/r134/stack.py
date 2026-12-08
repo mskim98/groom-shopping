@@ -46,7 +46,7 @@ def healthy(b):
     return '"UP"' in sh(f'docker exec nginx curl -fsS -m 3 http://{b}:8080/api/actuator/health', check=False)
 
 
-def wait_healthy(names=tuple(NAMES), limit=300):
+def wait_healthy(names=tuple(NAMES), limit=300 if N <= 2 else 900):
     end = time.time() + limit
     for n in names:
         while not healthy(n):
@@ -99,7 +99,7 @@ def stack_facts():
     java, pool = per.pop()
     upstream = int(sh("docker exec nginx grep -cE 'server backend[0-9]+:8080' /etc/nginx/nginx.conf"))
     assert upstream == N, f'nginx upstream {upstream} != {N}'
-    assert N <= 2 or (java == '-Xmx512m' and pool == '10'), (java, pool)
+    assert N <= 2 or (java == '-Xmx512m' and pool == str(100 // N)), (java, pool)
     assert N > 2 or java == '-Xmx1536m', java
     return {'servers': N, 'java_tool_options': java, 'hikari_max_env': pool, 'nginx_upstreams': upstream,
             'mem_total': int(sh("docker info --format '{{.MemTotal}}'"))}

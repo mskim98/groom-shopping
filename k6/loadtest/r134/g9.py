@@ -94,18 +94,26 @@ def outside_load():
     return named, busy
 
 
+def vm_memory():
+    """Docker VM 의 남은 메모리 · 스왑 사용량 · 지금까지의 스왑 입출력 쪽수(컨테이너 안의 /proc 은 VM 값, Ruling R134-43)"""
+    kv = {p[0]: int(p[1]) for p in (line.replace(':', ' ').split() for line in sh('docker exec db cat /proc/meminfo /proc/vmstat').splitlines())}
+    return {'available_mb': kv['MemAvailable'] // 1024, 'swap_used_mb': (kv['SwapTotal'] - kv['SwapFree']) // 1024, 'pswpin': kv['pswpin'], 'pswpout': kv['pswpout']}
+
+
 class CpuSampler(threading.Thread):
     """실행 동안 컨테이너 CPU(%, 100 = 코어 1개)를 docker stats 로 뜬다. mean(start_ms, end_ms) 은 램프 10초를 뺀 구간의 평균과 최댓값"""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.samples, self.done, self.outside, self.host_busy = [], False, set(), {}
+        self.vm = [vm_memory()]
         self.start()
 
     def run(self):
         while not self.done:
             r = subprocess.run(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.CPUPerc}}'], capture_output=True, text=True)
             at = now_ms()
+            self.vm.append(vm_memory())
             named, busy = outside_load()
             self.outside.update(named)
             for name, pct in busy:
@@ -114,6 +122,11 @@ class CpuSampler(threading.Thread):
                 name, pct = line.split()
                 self.samples.append((at, name, float(pct.rstrip('%'))))
             time.sleep(2)
+
+    def memory(self):
+        a, z = self.vm[0], vm_memory()
+        return {'available_min_mb': min(v['available_mb'] for v in self.vm + [z]), 'swap_used_start_mb': a['swap_used_mb'],
+                'swap_used_max_mb': max(v['swap_used_mb'] for v in self.vm + [z]), 'swapin_pages': z['pswpin'] - a['pswpin'], 'swapout_pages': z['pswpout'] - a['pswpout']}
 
     def mean(self, start_ms, end_ms):
         self.done = True
@@ -154,9 +167,13 @@ for i in range(first, first + runs):
            'rps': round(c['achieved_rps'], 1), 'p95_ms': round(c['p95_ms'], 2), 'p99_ms': round(c['p99_ms'], 2), 'bad': c['bad'],
            'dropped': c['dropped_iterations'], 'requests_total': run['k6']['metrics']['http_reqs']['count'], **d,
            'set': SET, 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'cpu': cpu.mean(run['start_ms'], run['end_ms']),
-           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise'), **stack_facts()}
+           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise'), 'vm': cpu.memory(), **stack_facts()}
     save(BUNDLE, row)
     annotate('G9', run['start_ms'], run['end_ms'], f'{label} {i}회')
     print(json.dumps(row), flush=True)
+    # 서버를 늘린 실행에서 스왑이 늘면 멈추고 묻는다(Ruling R134-43) - 종료 코드 5 는 실행 순서 스크립트가 다시 하지 않는다
+    if row['servers'] > 2 and (row['vm']['swapout_pages'] > 0 or row['vm']['swap_used_max_mb'] > row['vm']['swap_used_start_mb']):
+        print(f"스왑 증가 - 중단: {row['vm']}", file=sys.stderr)
+        sys.exit(5)
     if row['outside_load']:
         sys.exit(f'바깥 부하가 실행 중에 나타남 - 이 회차는 세지 않음: {label} {i}')
