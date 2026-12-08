@@ -4,6 +4,9 @@ import groom.backend.domain.coupon.model.entity.Coupon;
 import groom.backend.domain.coupon.repository.CouponIssueRepository;
 import groom.backend.domain.coupon.repository.CouponRepository;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +48,45 @@ public class CouponStockRecoveryService {
 
     public boolean isRecovering() {
         return recovering.get();
+    }
+
+    // 이 서버가 DB 경로로 발급해 Redis 에 아직 반영하지 않은 쿠폰. 값은 표시할 때마다 새 객체라, 반영하는 동안 들어온 표시는 지워지지 않는다
+    // shortcut: 메모리에만 둔다 - 반영 전에 서버가 죽으면 그 발급분은 컨슈머의 수량 상한이 막고(FAILED), DB 에 두려면 스키마가 필요하다
+    private final Map<Long, Object> bypassed = new ConcurrentHashMap<>();
+    // 반영이 끝나기 전에 같은 쿠폰의 다른 접수가 게이트를 지나지 않게 쿠폰마다 잠근다
+    private final Map<Long, ReentrantLock> reflecting = new ConcurrentHashMap<>();
+
+    /** DB 경로 발급이 커밋된 뒤에 부른다 */
+    public void markBypassed(Long couponId) {
+        bypassed.put(couponId, new Object());
+    }
+
+    /**
+     * DB 경로 발급분이 남아 있으면 Redis 의 명단 · 재고에 반영한다. 게이트를 부르기 전에 부른다
+     * DB 의 발급자 전원을 읽으므로 다른 서버가 DB 경로로 발급한 것도 함께 반영된다. Redis 가 아직 끊겨 있으면 던지고 표시는 남는다
+     */
+    public void reflectBypassed(Long couponId) {
+        if (!bypassed.containsKey(couponId)) {
+            return;
+        }
+        ReentrantLock lock = reflecting.computeIfAbsent(couponId, id -> new ReentrantLock());
+        lock.lock();
+        try {
+            Object mark = bypassed.get(couponId);
+            if (mark == null) {
+                return;
+            }
+            couponStockRedisRepository.reflectIssued(couponId, couponIssueRepository.findUserIdsByCouponId(couponId));
+            bypassed.remove(couponId, mark);
+            log.warn("[COUPON_BYPASS_REFLECTED] couponId={}", couponId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** 접수가 없는 서버도 반영하게 주기 검사가 부른다 */
+    public void reflectAllBypassed() {
+        bypassed.keySet().forEach(this::reflectBypassed);
     }
 
     // 마지막 검사에서 재고 키가 없는 활성 쿠폰이 있었는가. 헬스 체크가 읽기만 한다 - 키를 읽는 일은 복구 스레드가 한다
