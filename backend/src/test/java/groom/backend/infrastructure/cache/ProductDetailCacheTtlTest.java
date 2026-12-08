@@ -1,18 +1,24 @@
 package groom.backend.infrastructure.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
+import groom.backend.domain.product.model.Product;
 import groom.backend.domain.product.model.enums.ProductCategory;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -98,6 +104,28 @@ class ProductDetailCacheTtlTest {
             cache.read(id, key -> Optional.empty());
 
             verify(values, times(2)).get(ProductDetailCache.valueKey(id, "1"));
+        }
+    }
+
+    @Test
+    @DisplayName("L2 를 끄면 L1 이 빈 읽기는 Redis 를 거치지 않고 DB 에서 읽는다")
+    void L2_를_끄면_DB_에서_읽고_Redis_를_쓰지_않는다() {
+        try (AnnotationConfigApplicationContext context = start(Map.of("product.cache.l2-enabled", "false"))) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+            when(jdbc.queryForList(anyString(), eq(id))).thenReturn(List.of(Map.of("stock", 7, "stock_mode", "DB")));
+            Product product = mock(Product.class);
+            AtomicInteger loads = new AtomicInteger();
+
+            for (int i = 0; i < 2; i++) {
+                assertThat(cache.read(id, key -> {
+                    loads.incrementAndGet();
+                    return Optional.of(product);
+                }).orElseThrow().stock()).isEqualTo(7);
+            }
+
+            assertThat(loads).as("본문은 두 번째 읽기에서 L1 적중").hasValue(1);
+            verifyNoInteractions(redis);
         }
     }
 }
