@@ -11,8 +11,9 @@ import sys
 from stack import *
 
 
-def generate(n, env_file, image):
-    base = json.loads(sh('. k6/loadtest/env.sh && $DC config --format json backend1', BACKEND_IMAGE=image, R134_ENV_FILE=env_file))['services']['backend1']
+def generate(n, env_file, image, **env):
+    # 회차의 설정(env)까지 넣고 풀어야 한다 - 빠지면 풀린 값에 기본값이 박혀 덮어쓰지 못한다
+    base = json.loads(sh('. k6/loadtest/env.sh && $DC config --format json backend1', BACKEND_IMAGE=image, R134_ENV_FILE=env_file, **env))['services']['backend1']
     base.pop('depends_on', None)
     # 이름 있는 스트림 볼륨만 뺀다 - JWT 키 같은 바인드 마운트는 서버마다 필요
     base['volumes'] = [v for v in base.get('volumes', []) if v['type'] == 'bind']

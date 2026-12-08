@@ -64,7 +64,7 @@ def backends(image='groom-backend', env_lines=(), tag='cond', **env):
     extra = ''
     if N > 2:
         import servers  # servers.py 가 이 모듈을 import 하므로 여기서
-        extra = f' -f {servers.generate(N, path, image)}'
+        extra = f' -f {servers.generate(N, path, image, **env)}'
     dc = f'. k6/loadtest/env.sh && $DC{extra} up -d --no-deps --force-recreate '
     sh(dc + ' '.join(NAMES), BACKEND_IMAGE=image, R134_ENV_FILE=path, **env)
     time.sleep(3)
