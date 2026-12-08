@@ -22,6 +22,17 @@ scrape_configs:
         target_label: instance
         replacement: 'spring-boot-app'
 
+  # 부하 측정 스택(k6/loadtest/run.sh)의 백엔드 - nginx 를 거치지 않고 대수별로 직접 읽는다. 스택이 없으면 down 으로만 보인다
+  - job_name: 'measure-backend'
+    metrics_path: '/api/actuator/prometheus'
+    scrape_interval: 2s
+    static_configs:
+      - targets: [ 'backend1:8080', 'backend2:8080' ]
+  - job_name: 'measure-exporters'
+    scrape_interval: 2s
+    static_configs:
+      - targets: [ 'r134-redis-exporter:9121', 'r134-kafka-exporter:9308', 'host.docker.internal:9399' ]
+
   # 서버 리소스 모니터링
   - job_name: 'node-exporter'
     static_configs:
