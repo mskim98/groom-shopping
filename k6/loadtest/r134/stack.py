@@ -74,15 +74,21 @@ def total(snapshot, name):
     return sum(v for (b, k), v in snapshot.items() if k.split('{')[0] == name)
 
 
-def run_k6(label, script, outdir, extra, tries=int(os.environ.get('R134_TRIES', '40')), before_attempt=None):
-    """호스트 소음(3) · OOM(4) 이면 버리고 다시 돌린다"""
+def run_k6(label, script, outdir, extra, tries=int(os.environ.get('R134_TRIES', '40')), before_attempt=None, accept_noise=False):
+    """호스트 소음(3) · OOM(4) 이면 버리고 다시 돌린다. accept_noise: 건수만 쓰는 묶음(G1·G2·G3, Ruling R134-5)은 소음 회차를 받아 표에 표시"""
     for attempt in range(tries):
         # 버린 실행의 요청이 지표 차이에 섞이지 않게, 지표 표본은 시도마다 새로 뜬다
         if before_attempt:
             before_attempt()
+        attempt_ms = now_ms()
         r = subprocess.run([sys.executable, os.path.join(HERE, 'r134.py'), 'k6', label, script, outdir] + extra, capture_output=True, text=True)
         if r.returncode == 0:
             break
+        # 시작 전 거절은 run.json 이 새로 쓰이지 않으므로 받지 않는다
+        if accept_noise and r.returncode == 3 and os.path.isfile(os.path.join(outdir, 'run.json')):
+            last = json.load(open(os.path.join(outdir, 'run.json')))
+            if last['start_ms'] >= attempt_ms and last['k6_exit'] == 0 and not last['oom']:
+                break
         print(f'discarded run {label} attempt {attempt}: exit {r.returncode} {r.stdout[-600:]} {r.stderr[-600:]}', file=sys.stderr, flush=True)
         os.makedirs(OUT, exist_ok=True)
         open(os.path.join(OUT, 'discarded.log'), 'a').write(f'{label} {outdir} exit={r.returncode} {r.stdout.strip()[-500:]}\n')

@@ -38,6 +38,8 @@ SQL = {
     'lock_wait_sessions': "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
     'active_sessions': "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state<>'idle' AND pid<>pg_backend_pid()",
     'stock_unapplied_qty': "SELECT coalesce(max(s),0) FROM (SELECT sum(qty) s FROM stock_ledger WHERE NOT applied GROUP BY product_id) x",
+    # 승인 요청 표시를 단 채 PENDING 인 결제(대사 작업이 볼 대상)
+    'pending_marker': "SELECT count(*) FROM payment WHERE status='PENDING' AND requested_at IS NOT NULL",
     'coupon_issued_rows': "SELECT coupon_id, count(*) FROM coupon_issue WHERE coupon_id=(SELECT max(coupon_id) FROM coupon_issue) GROUP BY 1",
 }
 
@@ -63,8 +65,51 @@ def heap_lines():
     return out
 
 
+def g1_lines():
+    """G1 대조 결과(out/g1.jsonl)의 조건별 중앙값 - 도입 전 · 후를 한 패널에 그리기 위한 지표.
+    leftover_pg_orders 가 없는 after 3회차는 앞 시도의 미완 결제가 섞인 옛 실행이라 뺀다"""
+    path = os.path.join(HERE, 'out', 'g1.jsonl')
+    if not os.path.exists(path):
+        return []
+    rows = [json.loads(l) for l in open(path)]
+    out = []
+    for cond, label in (('before', '도입 전(재구성)'), ('after', '도입 후')):
+        got = [r for r in rows if r['cond'] == cond and not (cond == 'after' and r['run'] == 3 and 'leftover_pg_orders' not in r)]
+        if len(got) != 3:
+            continue
+        for order, item, fn in (('1', '미완료 결제', lambda r: r['missing']),
+                                ('2', '반영 안 된 재고 차감', lambda r: max(0, r['done'] - r['stock_decrease'])),
+                                ('3', '중복 재고 차감', lambda r: max(0, r['stock_decrease'] - r['done']))):
+            v = sorted(fn(r) for r in got)[1]
+            out.append(f'r134_g1_count{{order="{order}{cond[0]}",series="{item} · {label}"}} {v}')
+    return out
+
+
+# 지표가 없는 사건은 백엔드 로그 줄 수를 누적해 낸다(컨테이너를 다시 만들면 새 로그부터 이어 센다)
+LOG_EVENTS = {'reconciled': '[PAYMENT_PENDING_RECORDED]', 'comp_success': '[PAYMENT_COMPENSATION_SUCCESS]',
+              'comp_already': '[PAYMENT_COMPENSATION_ALREADY_CANCELED]', 'comp_batch_skip': '[PAYMENT_COMPENSATION_BATCH_SKIP]',
+              'comp_batch_run': '[PAYMENT_COMPENSATION_BATCH] Retrying', 'consumer_skip': '[PAYMENT_APPROVED_SKIP]'}
+
+
+def log_loop(counts):
+    last = {c: time.time() for c in BACKENDS}
+    while True:
+        for c in BACKENDS:
+            now = time.time()
+            r = subprocess.run(['docker', 'logs', '--since', f'{last[c]:.6f}', '--until', f'{now:.6f}', c], capture_output=True, text=True,
+                               errors='replace')
+            if r.returncode == 0:
+                text = r.stdout + r.stderr
+                for name, pattern in LOG_EVENTS.items():
+                    counts[name] += text.count(pattern)
+                last[c] = now
+        time.sleep(4)
+
+
 def exporter():
     state = {'body': ''}
+    counts = {name: 0 for name in LOG_EVENTS}
+    threading.Thread(target=log_loop, args=(counts,), daemon=True).start()
 
     def loop():
         # 한 번의 psql 로 모두 읽는다 - 첫 칸이 지표 이름
@@ -80,7 +125,8 @@ def exporter():
                 for row in r.stdout.splitlines():
                     name, label, value = row.split('|')
                     lines.append(f'r134_{name}{{label="{label}"}} {value}')
-                state['body'] = '\n'.join(lines + heap_lines()) + '\n'
+                lines += [f'r134_log_total{{label="{k}"}} {v}' for k, v in counts.items()]
+                state['body'] = '\n'.join(lines + heap_lines() + g1_lines()) + '\n'
                 if r.returncode:
                     print(r.stderr.strip(), file=sys.stderr)
                     state['body'] = ''
