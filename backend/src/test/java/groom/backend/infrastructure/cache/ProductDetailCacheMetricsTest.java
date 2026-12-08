@@ -1,0 +1,82 @@
+package groom.backend.infrastructure.cache;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import groom.backend.domain.product.model.enums.ProductCategory;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+// 상품 상세 본문 캐시의 L1 · L2 적중 계수 - Spring 없이 Redis 를 흉내 내 읽는다
+@DisplayName("상품 상세 캐시 적중 지표")
+class ProductDetailCacheMetricsTest {
+
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
+    private final UUID id = UUID.randomUUID();
+    private ProductDetailCache cache;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() throws Exception {
+        Metrics.addRegistry(registry);
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(ProductDetailCache.pointerKey(id))).thenReturn("1");
+        when(values.get(ProductDetailCache.valueKey(id, "1"))).thenReturn(new ObjectMapper()
+                .writeValueAsString(new ProductBody(id, "name", "desc", 1000, ProductCategory.GENERAL, null, false)));
+        when(values.get(ProductDetailCache.quantityKey(id))).thenReturn("5:DB");
+        cache = new ProductDetailCache(redis, mock(JdbcTemplate.class), 60_000, 200);
+    }
+
+    @AfterEach
+    void tearDown() {
+        registry.getMeters().forEach(Metrics.globalRegistry::remove);
+        Metrics.removeRegistry(registry);
+    }
+
+    private void read() {
+        assertThat(cache.read(id, key -> Optional.empty())).isPresent();
+    }
+
+    private double count(String name) {
+        Counter counter = registry.find(name).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    @DisplayName("L1 적중은 L1 적중 계수만 올리고 L2 계수는 그대로다")
+    void read_L1_적중은_L1_계수만_올린다() {
+        read();
+        double l2Hits = count("product.detail.cache.l2.hit");
+        double l1Hits = count("product.detail.cache.l1.hit");
+
+        read();
+
+        assertThat(count("product.detail.cache.l1.hit") - l1Hits).isEqualTo(1);
+        assertThat(count("product.detail.cache.l2.hit") - l2Hits).isZero();
+    }
+
+    @Test
+    @DisplayName("L1 에 없어 L2 에서 읽으면 L1 부적중과 L2 적중을 올린다")
+    void read_L2_적중은_L2_계수를_올린다() {
+        read();
+
+        assertThat(count("product.detail.cache.l1.miss")).isEqualTo(1);
+        assertThat(count("product.detail.cache.l2.hit")).isEqualTo(1);
+        assertThat(count("product.detail.cache.l1.hit")).isZero();
+        assertThat(count("product.detail.cache.l2.miss")).isZero();
+    }
+}
