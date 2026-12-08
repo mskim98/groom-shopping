@@ -16,7 +16,7 @@ def hit(level):
 
 # (구간 표시 태그, 그 표시를 그릴 패널)
 ANNOTATIONS = [('G1', [11]), ('G1F', [12, 13]), ('G2', [21, 22]), ('G3', [31]), ('G4', [41]), ('G5-circuit', [51, 53]), ('G5-bulkhead', [52]),
-               ('G6', [61, 62]), ('G7', [71]), ('G9', [91, 93, 94, 95])]
+               ('G6', [61, 62]), ('G7', [71, 72]), ('G9', [91, 93, 94, 95])]
 
 
 _OFFSET = 'kafka_topic_partition_current_offset{topic="coupon-issue-requests"}'
@@ -57,6 +57,9 @@ PANELS = {
          'q': [(COUPON_LAG, '컨슈머 랙'), ('max(r134_coupon_issued_rows)', '확정(DB 발급 행)')]},
     71: {'title': '주 Redis 10초 정지 중 쿠폰 발급(초당 100건) — 발행 누계 · 확정 행 · 랙 (건) · 서킷 OPEN 서버 수', 'unit': 'short', 'calcs': ['max', 'lastNotNull'],
          'q': [(PUBLISHED, '발행(토픽 적재) 누계'), ('max(r134_coupon_issued_rows)', '확정(DB 발급 행, 쿠폰별)'), (COUPON_LAG, '컨슈머 랙'),
+               ('sum(resilience4j_circuitbreaker_state{name="redis-coupon",state="open"})', '쿠폰 Redis 서킷 OPEN 서버 수')]},
+    72: {'title': '주 Redis 10초 정지 중 401 응답(건/초)과 쿠폰 Redis 서킷 OPEN 서버 수 — 토큰 저장소 분리(왼쪽) · 공용(오른쪽)', 'unit': 'short', 'calcs': ['max'],
+         'q': [('sum(rate(http_server_requests_seconds_count{job="measure-backend",status="401"}[6s])) or vector(0)', '401 응답/초'),
                ('sum(resilience4j_circuitbreaker_state{name="redis-coupon",state="open"})', '쿠폰 Redis 서킷 OPEN 서버 수')]},
     51: {'title': 'PG 장애(500 · 5초) 중 PG 호출 수(건/초)와 서킷 OPEN 서버 수 — 격리 켬 · 끔', 'unit': 'short', 'calcs': ['max', 'mean'],
          'q': [(during('circuit-on', 'sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name="toss"}[20s]))'), '켬 · PG 호출/초'),

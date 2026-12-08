@@ -23,6 +23,8 @@ const SUMMARY_FILE = __ENV.SUMMARY_FILE || 'coupon-summary.json';
 // AUTH=bypass: 로그인 없이 X-Lt-User-Id 헤더(반복 번호 + 1 = 시드 사용자 id)로 부른다 - 앱이 LOADTEST_AUTH_BYPASS_ENABLED=true 일 때만 통한다(r129 Redis 정지 우회 실행)
 const AUTH = __ENV.AUTH || 'token';
 const REQUESTS = RATE * DURATION_S;
+// WARM_S>0: 본 부하 전에 가상 사용자마다 setup 데이터(토큰 목록, 사용자 5,000명이면 약 1MB)를 한 번 읽혀 둔다 - 안 하면 첫 1초에 그 복사가 몰려 요청이 보내지지 못한다
+const WARM_S = parseInt(__ENV.WARM_S || '0', 10);
 // CONN_REUSE=0 이면 요청마다 새 연결을 연다(k6 noConnectionReuse) - 기본(켬)은 사용자(가상 사용자)마다 연결 하나를 열어 두고 다시 쓴다
 // r131: 사용자 3,000명이 연결 3,000개를 쥐면 Docker Desktop 의 호스트 포트 전달기가 천 건쯤에서 nginx 로 가는 연결을 거절했다 - 그 원인을 가리는 스위치
 const CONN_REUSE = (__ENV.CONN_REUSE || '1') !== '0';
@@ -43,9 +45,10 @@ export const options = {
     noConnectionReuse: !CONN_REUSE,
     setupTimeout: '600s',
     summaryTrendStats: ['avg', 'p(50)', 'p(95)', 'p(99)', 'max', 'count'],
-    scenarios: {
-        issue: {executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION_S + 's', preAllocatedVUs: MAX_VUS, maxVUs: MAX_VUS},
-    },
+    scenarios: Object.assign(
+        {issue: {executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION_S + 's', preAllocatedVUs: MAX_VUS, maxVUs: MAX_VUS, startTime: WARM_S + 's'}},
+        WARM_S > 0 ? {warm: {executor: 'per-vu-iterations', vus: MAX_VUS, iterations: 1, maxDuration: (WARM_S - 2) + 's', gracefulStop: '1s', exec: 'warm'}} : {},
+    ),
 };
 
 function headers(token) {
@@ -76,6 +79,11 @@ export function setup() {
     }
     console.log('setup: logins=' + tokens.length + ' missing_token=' + missing);
     return {tokens};
+}
+
+export function warm(data) {
+    if (!data.tokens.length) throw new Error('토큰 없음');
+    sleep(2);
 }
 
 export default function (data) {

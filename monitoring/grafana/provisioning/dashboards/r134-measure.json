@@ -811,6 +811,69 @@
    }
   },
   {
+   "id": 72,
+   "type": "timeseries",
+   "title": "주 Redis 10초 정지 중 401 응답(건/초)과 쿠폰 Redis 서킷 OPEN 서버 수 — 토큰 저장소 분리(왼쪽) · 공용(오른쪽)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 720,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(http_server_requests_seconds_count{job=\"measure-backend\",status=\"401\"}[6s])) or vector(0)",
+     "legendFormat": "401 응답/초",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum(resilience4j_circuitbreaker_state{name=\"redis-coupon\",state=\"open\"})",
+     "legendFormat": "쿠폰 Redis 서킷 OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
    "id": 51,
    "type": "timeseries",
    "title": "PG 장애(500 · 5초) 중 PG 호출 수(건/초)와 서킷 OPEN 서버 수 — 격리 켬 · 끔",
@@ -1574,7 +1637,8 @@
     "filter": {
      "exclude": false,
      "ids": [
-      71
+      71,
+      72
      ]
     }
    },
