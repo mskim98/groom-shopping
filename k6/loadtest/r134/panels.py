@@ -14,6 +14,11 @@ def hit(level):
     return during('after-1000', f'100 * {h} / ({h} + {m})')
 
 
+# (구간 표시 태그, 그 표시를 그릴 패널)
+ANNOTATIONS = [('G1', [11]), ('G1F', [12, 13]), ('G2', [21, 22]), ('G3', [31]), ('G4', [41]), ('G5-circuit', [51, 53]), ('G5-bulkhead', [52]),
+               ('G6', [61, 62]), ('G7', [71]), ('G9', [91, 93, 94, 95])]
+
+
 PANELS = {
     11: {'title': '결제 이벤트 컨슈머 랙 · Outbox PENDING 행 수 (건, 초당 30건 확정 중 서버 강제 종료 10회)', 'unit': 'short', 'calcs': ['max'],
          'q': [('sum(kafka_consumergroup_lag{consumergroup="payment-event-group",topic="payment-events"})', '컨슈머 랙'),
@@ -39,6 +44,19 @@ PANELS = {
     41: {'title': 'PostgreSQL 잠금 대기 세션 수 (pg_stat_activity, 상품 1종 집중) — 조건부 UPDATE 대 원장 방식', 'unit': 'short', 'calcs': ['max', 'mean'],
          'q': [(during('g4-update-.*', 'max(r134_lock_wait_sessions)'), '조건부 UPDATE'),
                (during('g4-ledger-.*', 'max(r134_lock_wait_sessions)'), '원장 방식')]},
+    51: {'title': 'PG 장애(500 · 5초) 중 PG 호출 수(건/초)와 서킷 OPEN 서버 수 — 격리 켬 · 끔', 'unit': 'short', 'calcs': ['max', 'mean'],
+         'q': [(during('circuit-on', 'sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name="toss"}[20s]))'), '켬 · PG 호출/초'),
+               (during('circuit-off', 'sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name="toss"}[20s]))'), '끔 · PG 호출/초'),
+               (during('circuit-on', 'sum(resilience4j_circuitbreaker_state{name="toss",state="open"})'), '켬 · OPEN 서버 수'),
+               (during('circuit-off', 'sum(resilience4j_circuitbreaker_state{name="toss",state="open"})'), '끔 · OPEN 서버 수')]},
+    52: {'title': 'PG 5초 지연 · 동시 200건 — bulkhead 사용 자리와 Tomcat 처리 중 스레드(서버 2대 합) 켬 · 끔', 'unit': 'short', 'calcs': ['max'],
+         'q': [(during('bulkhead-on', 'sum(resilience4j_bulkhead_max_allowed_concurrent_calls{name="toss"} - resilience4j_bulkhead_available_concurrent_calls{name="toss"})'), '켬 · bulkhead 사용 자리'),
+               (during('bulkhead-on', 'sum(tomcat_threads_busy_threads{job="measure-backend"})'), '켬 · 처리 중 스레드'),
+               (during('bulkhead-off', 'sum(resilience4j_bulkhead_max_allowed_concurrent_calls{name="toss"} - resilience4j_bulkhead_available_concurrent_calls{name="toss"})'), '끔 · bulkhead 사용 자리'),
+               (during('bulkhead-off', 'sum(tomcat_threads_busy_threads{job="measure-backend"})'), '끔 · 처리 중 스레드')]},
+    53: {'title': 'PG 장애(500 · 5초) 중 결제 확정 p95 응답 시간 — 격리 켬 · 끔', 'unit': 's', 'calcs': ['max', 'mean'], 'span': 15000,
+         'q': [('max(max_over_time(k6_confirm_latency_p95{cond="circuit-on"}[12s]))', '격리 켬'),
+               ('max(max_over_time(k6_confirm_latency_p95{cond="circuit-off"}[12s]))', '격리 끔')]},
     91: {'title': 'L1 적재 전 · 후 힙 사용량과 GC 뒤 바닥값 (서버 1, 상품 50,040종)', 'unit': 'bytes', 'calcs': ['lastNotNull', 'max'],
          'q': [(f'sum(jvm_memory_used_bytes{{area="heap",{S1}}})', '힙 사용량'),
                (f'max(jvm_gc_live_data_size_bytes{{{S1}}})', 'GC 뒤 바닥값(old 영역)')]},

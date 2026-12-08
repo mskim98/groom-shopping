@@ -219,8 +219,9 @@ def render(panel, start, end, png):
     print(png, len(data))
 
 
-def dash():
-    from panels import PANELS
+def dash(only=None):
+    """only = 구간 표시 태그 하나 - 한 장 렌더(d-solo)는 패널별 거르기를 따르지 않아, 캡처 때는 그 태그만 둔 대시보드를 쓴다"""
+    from panels import ANNOTATIONS, PANELS
     panels = []
     for pid, p in PANELS.items():
         targets = [{'refId': chr(65 + i), 'expr': expr, 'legendFormat': legend, 'datasource': {'type': 'prometheus', 'uid': 'prometheus'}}
@@ -245,8 +246,11 @@ def dash():
                         'tooltip': {'mode': 'multi'}},
         })
     d = {'uid': 'r134-measure', 'title': 'r134 측정', 'schemaVersion': 39, 'version': 1, 'timezone': 'utc', 'panels': panels,
-         'annotations': {'list': [{'builtIn': 1, 'datasource': {'type': 'grafana', 'uid': '-- Grafana --'}, 'enable': True,
-                                   'hide': True, 'iconColor': 'orange', 'name': 'Annotations & Alerts', 'type': 'dashboard'}]}}
+         # 구간 표시는 패널마다 자기 묶음의 것만 - 묶음 태그로 거르고 패널 번호에 묶는다
+         'annotations': {'list': [{'builtIn': 1, 'datasource': {'type': 'grafana', 'uid': '-- Grafana --'}, 'enable': False, 'hide': True,
+                                   'name': 'Annotations & Alerts', 'type': 'dashboard'}] + [{'datasource': {'type': 'grafana', 'uid': '-- Grafana --'}, 'enable': True, 'hide': True, 'iconColor': 'orange',
+                                   'name': tag, 'target': {'type': 'tags', 'tags': [tag], 'matchAny': False, 'limit': 500},
+                                   'filter': {'exclude': False, 'ids': ids}} for tag, ids in ANNOTATIONS if only in (None, tag)]}}
     out = os.path.join(ROOT, 'monitoring/grafana/provisioning/dashboards/r134-measure.json')
     json.dump(d, open(out, 'w'), ensure_ascii=False, indent=1)
     print(out, len(panels))
@@ -280,7 +284,7 @@ if __name__ == '__main__':
     elif cmd == 'annotate':
         annotate(*rest)
     elif cmd == 'dash':
-        dash()
+        dash(*rest)
     elif cmd == 'render':
         render(*rest)
     elif cmd == 'q':
