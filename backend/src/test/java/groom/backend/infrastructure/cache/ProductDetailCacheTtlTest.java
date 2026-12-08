@@ -77,4 +77,27 @@ class ProductDetailCacheTtlTest {
             verify(values, times(1)).get(ProductDetailCache.valueKey(id, "1"));
         }
     }
+
+    @Test
+    @DisplayName("L2 를 읽는 도중 무효화 메시지가 오면 그때 읽은 본문은 L1 에 남기지 않는다")
+    void 읽는_도중_무효화되면_L1_에_남기지_않는다() throws Exception {
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(ProductDetailCache.pointerKey(id))).thenReturn("1");
+        when(values.get(ProductDetailCache.quantityKey(id))).thenReturn("5:DB");
+        String json = new ObjectMapper()
+                .writeValueAsString(new ProductBody(id, "name", "desc", 1000, ProductCategory.GENERAL, null, false));
+        try (AnnotationConfigApplicationContext context = start(Map.of())) {
+            ProductDetailCache cache = context.getBean(ProductDetailCache.class);
+            // 첫 읽기가 옛 값을 가져오는 사이에 다른 서버의 쓰기 알림이 도착한다
+            when(values.get(ProductDetailCache.valueKey(id, "1"))).thenAnswer(invocation -> {
+                cache.onEvictMessage("body:" + id);
+                return json;
+            }).thenReturn(json);
+
+            cache.read(id, key -> Optional.empty());
+            cache.read(id, key -> Optional.empty());
+
+            verify(values, times(2)).get(ProductDetailCache.valueKey(id, "1"));
+        }
+    }
 }
