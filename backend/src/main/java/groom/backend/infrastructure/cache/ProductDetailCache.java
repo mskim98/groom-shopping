@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Metrics;
 import groom.backend.application.product.ProductStockRedisRepository;
 import groom.backend.domain.product.model.Product;
 import java.time.Duration;
@@ -58,6 +60,11 @@ public class ProductDetailCache {
     private final Cache<UUID, Integer> quantities;
     // 장애 중 읽기마다 로그가 쌓이지 않게 초당 1줄만 남긴다
     private final AtomicLong lastLogMs = new AtomicLong();
+    // 본문 캐시 적중 지표 - 전역 레지스트리에 두어 생성자를 바꾸지 않는다(Spring Boot 가 Prometheus 레지스트리를 여기에 붙인다)
+    private final Counter l1Hit = Metrics.counter("product.detail.cache.l1.hit");
+    private final Counter l1Miss = Metrics.counter("product.detail.cache.l1.miss");
+    private final Counter l2Hit = Metrics.counter("product.detail.cache.l2.hit");
+    private final Counter l2Miss = Metrics.counter("product.detail.cache.l2.miss");
 
     ProductDetailCache(StringRedisTemplate redis, JdbcTemplate jdbc, long l1TtlMs, long graceMs) {
         this(redis, jdbc, l1TtlMs, graceMs, 10_000L);
@@ -115,8 +122,10 @@ public class ProductDetailCache {
     private Optional<ProductBody> readBody(UUID id, Function<UUID, Optional<Product>> loader) {
         ProductBody cached = bodies.getIfPresent(id);
         if (cached != null) {
+            l1Hit.increment();
             return Optional.of(cached);
         }
+        l1Miss.increment();
         String pointer = null;
         try {
             if (Boolean.TRUE.equals(redis.hasKey(negativeKey(id)))) {
@@ -127,12 +136,14 @@ public class ProductDetailCache {
             if (json != null) {
                 ProductBody body = mapper.readValue(json, ProductBody.class);
                 bodies.put(id, body);
+                l2Hit.increment();
                 return Optional.of(body);
             }
         } catch (RuntimeException | JsonProcessingException e) {
             logOnce("[PRODUCT_CACHE_READ_FAILED] id={} cause={}", id, e.toString());
             pointer = null;
         }
+        l2Miss.increment();
         Optional<Product> loaded = loader.apply(id);
         if (loaded.isEmpty()) {
             writeQuietly(() -> redis.opsForValue().set(negativeKey(id), "1", NEGATIVE_TTL), id);
