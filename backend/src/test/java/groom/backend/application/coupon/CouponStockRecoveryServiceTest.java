@@ -92,6 +92,19 @@ class CouponStockRecoveryServiceTest {
     }
 
     @Test
+    @DisplayName("발급 수를 센 뒤 명단을 읽는 사이에 행이 늘었으면 명단 수만큼 뺀다 - 안 빼면 명단에 있는 사람의 몫이 재고에 남는다")
+    void recoverAll_명단이_발급_수보다_많으면_명단_수를_뺀다() {
+        활성쿠폰_한건(10L);
+        given(couponStockRedisRepository.getStock(1L)).willReturn(null);
+        given(couponIssueRepository.countByCoupon_Id(1L)).willReturn(1L);
+        given(couponIssueRepository.findUserIdsByCouponId(1L)).willReturn(List.of(7L, 8L));
+
+        service.recoverAll();
+
+        verify(couponStockRedisRepository).initStockIfAbsent(1L, 8L);
+    }
+
+    @Test
     @DisplayName("복구가 도는 동안은 isRecovering 이 참이다 - 접수 게이트가 이 값을 읽는다")
     void recoverAll_도는_동안_복구중이다() {
         활성쿠폰_한건(10L);

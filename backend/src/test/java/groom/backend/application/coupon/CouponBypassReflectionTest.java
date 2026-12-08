@@ -80,6 +80,20 @@ class CouponBypassReflectionTest {
     }
 
     @Test
+    @DisplayName("재고 키가 없는 동안의 표시는 남는다 - 키가 선 뒤의 접수가 반영하고 판정한다(복구가 세는 중에 커밋된 발급)")
+    void enqueue_키가_없던_발급분은_키가_선_뒤에_반영한다() {
+        Long couponId = fixture.coupon(3);
+        List<Long> users = fixture.users(2);
+        issueWhileRedisIsDown(couponId, users.get(0));
+        assertThat(service.enqueue(couponId, users.get(1)).status()).isEqualTo(Status.UNAVAILABLE);
+        // 그 발급 행이 커밋되기 전에 센 복구가 수량 그대로 심은 상태
+        stockRepository.initStock(couponId, 3L);
+
+        assertThat(service.enqueue(couponId, users.get(0)).status()).isEqualTo(Status.ALREADY_ISSUED);
+        assertThat(stockRepository.getStock(couponId)).isEqualTo(2L);
+    }
+
+    @Test
     @DisplayName("재고 키가 없으면 반영이 키를 만들지 않는다 - 복원은 DB 로 다시 세우는 복구의 일이다")
     void enqueue_재고_키가_없으면_반영하지_않는다() {
         Long couponId = fixture.coupon(3);

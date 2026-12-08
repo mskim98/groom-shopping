@@ -62,6 +62,8 @@ class CouponStockAutoRecoveryTest {
     void 키가_사라지면_스스로_되세운다() {
         Long couponId = fixture.coupon(5);
         List<Long> users = fixture.users(2);
+        // 키를 먼저 심는다 - 없으면 200ms 검사가 아래 발급 도중에 복구를 돌린다
+        stockRepository.initStock(couponId, 5L);
         circuitBreakerRegistry.circuitBreaker("redis-coupon").transitionToOpenState();
         users.forEach(userId -> service.enqueue(couponId, userId));
         circuitBreakerRegistry.circuitBreaker("redis-coupon").reset();
