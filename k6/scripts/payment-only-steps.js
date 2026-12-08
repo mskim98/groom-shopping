@@ -1,5 +1,6 @@
 import http from 'k6/http';
 import exec from 'k6/execution';
+import {SharedArray} from 'k6/data';
 import {Counter, Trend} from 'k6/metrics';
 
 /**
@@ -19,7 +20,12 @@ const HOLD_S = parseInt(__ENV.HOLD_S || '30', 10);
 const MAX_VUS = parseInt(__ENV.MAX_VUS || String(Math.max(Math.ceil(TARGET_RPS / 2), 1)), 10);
 const PASSWORD = __ENV.LT_PASSWORD || 'loadtest123!';
 const SUMMARY_FILE = __ENV.SUMMARY_FILE || 'k6-summary.json';
-const ORDERS = JSON.parse(open(__ENV.ORDERS_FILE || 'payonly-orders.json'));
+// 주문 목록은 VU 가 함께 읽는다 - VU 마다 파싱한 사본을 두면 주문 1만 건 · VU 600개에서 부하 생성기가 메모리 부족으로 죽는다
+const ORDERS_FILE = __ENV.ORDERS_FILE || 'payonly-orders.json';
+const ORDERS = {
+    users: new SharedArray('users', () => [JSON.parse(open(ORDERS_FILE)).users])[0],
+    orders: new SharedArray('orders', () => JSON.parse(open(ORDERS_FILE)).orders),
+};
 const ENDPOINTS = ['confirm'];
 const CLASSES = ['2xx', '429', '503', '5xx', 'other4xx', 'fail'];
 

@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, 'k6', 'loadtest'))
 GRAFANA = 'http://localhost:3030'
 PROM = 'http://localhost:9090'
 BACKENDS = ['r119-measure-backend1-1', 'r119-measure-backend2-1']
-DB = os.environ.get('R134_DB', 'shop_seed_m1')
+DB = os.environ.get('R134_DB', 'shop_seed_1m')
 
 # 이름 -> SQL(값 한 칸, 또는 label|값 여러 줄)
 SQL = {
@@ -40,7 +40,7 @@ SQL = {
     'stock_unapplied_qty': "SELECT coalesce(max(s),0) FROM (SELECT sum(qty) s FROM stock_ledger WHERE NOT applied GROUP BY product_id) x",
     # 승인 요청 표시를 단 채 PENDING 인 결제(대사 작업이 볼 대상)
     'pending_marker': "SELECT count(*) FROM payment WHERE status='PENDING' AND requested_at IS NOT NULL",
-    'coupon_issued_rows': "SELECT coupon_id, count(*) FROM coupon_issue WHERE coupon_id=(SELECT max(coupon_id) FROM coupon_issue) GROUP BY 1",
+    'coupon_issued_rows': "SELECT c.id, count(i.id) FROM coupon c LEFT JOIN coupon_issue i ON i.coupon_id=c.id WHERE c.name='r134 measure coupon' GROUP BY 1",
 }
 
 

@@ -21,8 +21,18 @@ def sh(cmd, check=True, **env):
     return r.stdout
 
 
-def psql(sql, db='shop_seed_m1'):
+# 모든 묶음이 같은 DB(상품 100만 건, k6/loadtest/reset-1m.sh)를 쓴다(Ruling R134-11). R134_DB 로 바꿀 수 있다
+DB = os.environ.get('R134_DB', 'shop_seed_1m')
+os.environ.setdefault('R134_DB_URL', f'jdbc:postgresql://db:5432/{DB}')
+
+
+def psql(sql, db=DB):
     return sh(f"docker exec -i db psql -U dev -d {db} -X -At -F '|' -v ON_ERROR_STOP=1 <<'SQL'\n{sql}\nSQL").strip()
+
+
+def reset_db():
+    """회차마다 초기화(Ruling R134-12): 백엔드를 멈추고 작업 DB 를 템플릿에서 다시 만든다. 이어서 backends() 로 띄운다"""
+    print(sh('bash k6/loadtest/reset-1m.sh').strip().replace('\n', ' · '), file=sys.stderr, flush=True)
 
 
 def redis(args, name='redis'):

@@ -19,6 +19,10 @@ ANNOTATIONS = [('G1', [11]), ('G1F', [12, 13]), ('G2', [21, 22]), ('G3', [31]), 
                ('G6', [61, 62]), ('G7', [71]), ('G9', [91, 93, 94, 95])]
 
 
+_OFFSET = 'kafka_topic_partition_current_offset{topic="coupon-issue-requests"}'
+PUBLISHED = f'sum({_OFFSET}) - sum({_OFFSET} @ start())'
+COUPON_LAG = 'max(kafka_consumergroup_lag_sum{consumergroup="coupon-issue-group"})'
+
 PANELS = {
     11: {'title': '결제 이벤트 컨슈머 랙 · Outbox PENDING 행 수 (건, 초당 30건 확정 중 서버 강제 종료 10회)', 'unit': 'short', 'calcs': ['max'],
          'q': [('sum(kafka_consumergroup_lag{consumergroup="payment-event-group",topic="payment-events"})', '컨슈머 랙'),
@@ -44,6 +48,13 @@ PANELS = {
     41: {'title': 'PostgreSQL 잠금 대기 세션 수 (pg_stat_activity, 상품 1종 집중) — 조건부 UPDATE 대 원장 방식', 'unit': 'short', 'calcs': ['max', 'mean'],
          'q': [(during('g4-update-.*', 'max(r134_lock_wait_sessions)'), '조건부 UPDATE'),
                (during('g4-ledger-.*', 'max(r134_lock_wait_sessions)'), '원장 방식')]},
+    61: {'title': '선착순 쿠폰 5,000 요청(수량 100) — Kafka 발행 누계 · DB 확정 행 · 컨슈머 랙 (건)', 'unit': 'short', 'calcs': ['max', 'lastNotNull'],
+         'q': [(PUBLISHED, '발행(토픽 적재) 누계'), ('max(r134_coupon_issued_rows)', '확정(DB 발급 행, 쿠폰별)'), (COUPON_LAG, '컨슈머 랙')]},
+    62: {'title': '컨슈머를 세운 채 5만 건 적재 뒤 재개 — 랙 · DB 확정 행 (건)', 'unit': 'short', 'calcs': ['max', 'lastNotNull'],
+         'q': [(COUPON_LAG, '컨슈머 랙'), ('max(r134_coupon_issued_rows)', '확정(DB 발급 행)')]},
+    71: {'title': '주 Redis 10초 정지 중 쿠폰 발급(초당 100건) — 발행 누계 · 확정 행 · 랙 (건) · 서킷 OPEN 서버 수', 'unit': 'short', 'calcs': ['max', 'lastNotNull'],
+         'q': [(PUBLISHED, '발행(토픽 적재) 누계'), ('max(r134_coupon_issued_rows)', '확정(DB 발급 행, 쿠폰별)'), (COUPON_LAG, '컨슈머 랙'),
+               ('sum(resilience4j_circuitbreaker_state{name="redis-coupon",state="open"})', '쿠폰 Redis 서킷 OPEN 서버 수')]},
     51: {'title': 'PG 장애(500 · 5초) 중 PG 호출 수(건/초)와 서킷 OPEN 서버 수 — 격리 켬 · 끔', 'unit': 'short', 'calcs': ['max', 'mean'],
          'q': [(during('circuit-on', 'sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name="toss"}[20s]))'), '켬 · PG 호출/초'),
                (during('circuit-off', 'sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name="toss"}[20s]))'), '끔 · PG 호출/초'),
