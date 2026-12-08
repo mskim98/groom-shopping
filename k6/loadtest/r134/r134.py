@@ -13,6 +13,7 @@ usage:
 import base64
 import json
 import os
+import statistics
 import subprocess
 import sys
 import threading
@@ -75,12 +76,12 @@ def g1_lines():
     out = []
     for cond, label in (('before', '도입 전(재구성)'), ('after', '도입 후')):
         got = [r for r in rows if r['cond'] == cond and not (cond == 'after' and r['run'] == 3 and 'leftover_pg_orders' not in r)]
-        if len(got) != 3:
+        if len(got) < 2:
             continue
         for order, item, fn in (('1', '미완료 결제', lambda r: r['missing']),
                                 ('2', '반영 안 된 재고 차감', lambda r: max(0, r['done'] - r['stock_decrease'])),
                                 ('3', '중복 재고 차감', lambda r: max(0, r['stock_decrease'] - r['done']))):
-            v = sorted(fn(r) for r in got)[1]
+            v = statistics.median(fn(r) for r in got)  # 2회면 두 값의 평균
             out.append(f'r134_g1_count{{order="{order}{cond[0]}",series="{item} · {label}"}} {v}')
     return out
 
