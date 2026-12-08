@@ -39,6 +39,8 @@ class ProductDetailCacheMetricsTest {
         when(values.get(ProductDetailCache.valueKey(id, "1"))).thenReturn(new ObjectMapper()
                 .writeValueAsString(new ProductBody(id, "name", "desc", 1000, ProductCategory.GENERAL, null, false)));
         when(values.get(ProductDetailCache.quantityKey(id))).thenReturn("5:DB");
+        // 전역 레지스트리는 같은 이름의 게이지를 처음 등록한 것만 남긴다 - 앞선 시험의 캐시가 만든 것을 걷어낸다
+        Metrics.globalRegistry.find("product.detail.cache.l1.entries").gauges().forEach(Metrics.globalRegistry::remove);
         cache = new ProductDetailCache(redis, mock(JdbcTemplate.class), 60_000, 200);
     }
 

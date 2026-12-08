@@ -60,6 +60,8 @@ public class ProductDetailCache {
     private final Duration quantityL2Ttl;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Cache<UUID, ProductBody> bodies;
+    // 본문 무효화 횟수 - 읽는 도중 무효화가 지나갔는지 가린다
+    private final AtomicLong bodyEvictions = new AtomicLong();
     private final Cache<UUID, Integer> quantities;
     // 장애 중 읽기마다 로그가 쌓이지 않게 초당 1줄만 남긴다
     private final AtomicLong lastLogMs = new AtomicLong();
@@ -139,6 +141,7 @@ public class ProductDetailCache {
             return Optional.of(cached);
         }
         l1Miss.increment();
+        long evictionsBefore = bodyEvictions.get();
         String pointer = null;
         try {
             if (Boolean.TRUE.equals(redis.hasKey(negativeKey(id)))) {
@@ -148,7 +151,7 @@ public class ProductDetailCache {
             String json = redis.opsForValue().get(valueKey(id, pointer));
             if (json != null) {
                 ProductBody body = mapper.readValue(json, ProductBody.class);
-                bodies.put(id, body);
+                cacheBody(id, body, evictionsBefore);
                 l2Hit.increment();
                 return Optional.of(body);
             }
@@ -163,12 +166,20 @@ public class ProductDetailCache {
             return Optional.empty();
         }
         ProductBody body = ProductBody.from(loaded.get());
-        bodies.put(id, body);
+        cacheBody(id, body, evictionsBefore);
         String fillPointer = pointer;
         if (fillPointer != null) {
             writeQuietly(() -> redis.opsForValue().set(valueKey(id, fillPointer), json(body), jitter(VALUE_TTL)), id);
         }
         return Optional.of(body);
+    }
+
+    // 읽는 사이에 무효화가 지나갔으면 옛 본문일 수 있으므로 담았다가 바로 뺀다 - 안 빼면 L1 만료(30초)까지 남는다
+    private void cacheBody(UUID id, ProductBody body, long evictionsBefore) {
+        bodies.put(id, body);
+        if (bodyEvictions.get() != evictionsBefore) {
+            bodies.invalidate(id);
+        }
     }
 
     // 포인터가 없으면 새 번호를 받아 만든다(동시에 만들면 먼저 쓴 쪽이 이긴다)
@@ -276,6 +287,7 @@ public class ProductDetailCache {
         String[] parts = message.split(":", 2);
         UUID id = UUID.fromString(parts[1]);
         if (!"quantity".equals(parts[0])) {
+            bodyEvictions.incrementAndGet();
             bodies.invalidate(id);
         }
         if (!"body".equals(parts[0])) {
