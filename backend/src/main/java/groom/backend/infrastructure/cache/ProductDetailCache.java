@@ -62,6 +62,9 @@ public class ProductDetailCache {
     private final Cache<UUID, ProductBody> bodies;
     // 본문 무효화 횟수 - 읽는 도중 무효화가 지나갔는지 가린다
     private final AtomicLong bodyEvictions = new AtomicLong();
+    // 측정 · 운영용 스위치 - Redis 를 거치지 말아야 할 때만 끈다. 끄면 읽기는 L1 → DB 이고 쓰기 쪽의 L2 갱신 · L1 무효화는 그대로다
+    @Value("${product.cache.l2-enabled:true}")
+    private boolean l2Enabled = true;
     private final Cache<UUID, Integer> quantities;
     // 장애 중 읽기마다 로그가 쌓이지 않게 초당 1줄만 남긴다
     private final AtomicLong lastLogMs = new AtomicLong();
@@ -128,7 +131,7 @@ public class ProductDetailCache {
         if (stock.isEmpty()) {
             // 다른 인스턴스가 지운 상품 - 이 인스턴스의 L1 본문이 남아 있어도 없는 상품이다
             bodies.invalidate(id);
-            writeQuietly(() -> redis.opsForValue().set(negativeKey(id), "1", NEGATIVE_TTL), id);
+            rememberAbsent(id);
             return Optional.empty();
         }
         return Optional.of(new ProductDetail(body.get(), stock.getAsInt()));
@@ -143,26 +146,28 @@ public class ProductDetailCache {
         l1Miss.increment();
         long evictionsBefore = bodyEvictions.get();
         String pointer = null;
-        try {
-            if (Boolean.TRUE.equals(redis.hasKey(negativeKey(id)))) {
-                return Optional.empty();
+        if (l2Enabled) {
+            try {
+                if (Boolean.TRUE.equals(redis.hasKey(negativeKey(id)))) {
+                    return Optional.empty();
+                }
+                pointer = pointerOf(id);
+                String json = redis.opsForValue().get(valueKey(id, pointer));
+                if (json != null) {
+                    ProductBody body = mapper.readValue(json, ProductBody.class);
+                    cacheBody(id, body, evictionsBefore);
+                    l2Hit.increment();
+                    return Optional.of(body);
+                }
+            } catch (RuntimeException | JsonProcessingException e) {
+                logOnce("[PRODUCT_CACHE_READ_FAILED] id={} cause={}", id, e.toString());
+                pointer = null;
             }
-            pointer = pointerOf(id);
-            String json = redis.opsForValue().get(valueKey(id, pointer));
-            if (json != null) {
-                ProductBody body = mapper.readValue(json, ProductBody.class);
-                cacheBody(id, body, evictionsBefore);
-                l2Hit.increment();
-                return Optional.of(body);
-            }
-        } catch (RuntimeException | JsonProcessingException e) {
-            logOnce("[PRODUCT_CACHE_READ_FAILED] id={} cause={}", id, e.toString());
-            pointer = null;
+            l2Miss.increment();
         }
-        l2Miss.increment();
         Optional<Product> loaded = loader.apply(id);
         if (loaded.isEmpty()) {
-            writeQuietly(() -> redis.opsForValue().set(negativeKey(id), "1", NEGATIVE_TTL), id);
+            rememberAbsent(id);
             return Optional.empty();
         }
         ProductBody body = ProductBody.from(loaded.get());
@@ -172,6 +177,12 @@ public class ProductDetailCache {
             writeQuietly(() -> redis.opsForValue().set(valueKey(id, fillPointer), json(body), jitter(VALUE_TTL)), id);
         }
         return Optional.of(body);
+    }
+
+    private void rememberAbsent(UUID id) {
+        if (l2Enabled) {
+            writeQuietly(() -> redis.opsForValue().set(negativeKey(id), "1", NEGATIVE_TTL), id);
+        }
     }
 
     // 읽는 사이에 무효화가 지나갔으면 옛 본문일 수 있으므로 담았다가 바로 뺀다 - 안 빼면 L1 만료(30초)까지 남는다
@@ -240,7 +251,7 @@ public class ProductDetailCache {
     // {재고, 재고모드} 한 쌍. L2 → DB 순이고 DB 에서 읽으면 L2 를 채운다. 행이 없으면 null
     private String[] readPair(UUID id) {
         try {
-            String cached = redis.opsForValue().get(quantityKey(id));
+            String cached = l2Enabled ? redis.opsForValue().get(quantityKey(id)) : null;
             if (cached != null) {
                 String[] pair = cached.split(":", 2);
                 Integer.parseInt(pair[0]);
@@ -256,7 +267,9 @@ public class ProductDetailCache {
             return null;
         }
         String[] pair = {String.valueOf(((Number) rows.get(0).get("stock")).intValue()), String.valueOf(rows.get(0).get("stock_mode"))};
-        writeQuietly(() -> redis.opsForValue().set(quantityKey(id), pair[0] + ":" + pair[1], quantityL2Ttl), id);
+        if (l2Enabled) {
+            writeQuietly(() -> redis.opsForValue().set(quantityKey(id), pair[0] + ":" + pair[1], quantityL2Ttl), id);
+        }
         return pair;
     }
 

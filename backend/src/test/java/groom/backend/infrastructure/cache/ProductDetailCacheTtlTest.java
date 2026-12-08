@@ -3,6 +3,7 @@ package groom.backend.infrastructure.cache;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -115,6 +116,7 @@ class ProductDetailCacheTtlTest {
             JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
             when(jdbc.queryForList(anyString(), eq(id))).thenReturn(List.of(Map.of("stock", 7, "stock_mode", "DB")));
             Product product = mock(Product.class);
+            clearInvocations(redis); // 빈을 만들 때 Spring 이 부르는 콜백은 읽기가 아니다
             AtomicInteger loads = new AtomicInteger();
 
             for (int i = 0; i < 2; i++) {
