@@ -565,6 +565,225 @@
    }
   },
   {
+   "id": 61,
+   "type": "timeseries",
+   "title": "선착순 쿠폰 5,000 요청(수량 100) — Kafka 발행 누계 · DB 확정 행 · 컨슈머 랙 (건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 610,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"}) - sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"} @ start())",
+     "legendFormat": "발행(토픽 적재) 누계",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_coupon_issued_rows)",
+     "legendFormat": "확정(DB 발급 행, 쿠폰별)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "max(kafka_consumergroup_lag_sum{consumergroup=\"coupon-issue-group\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 62,
+   "type": "timeseries",
+   "title": "컨슈머를 세운 채 5만 건 적재 뒤 재개 — 랙 · DB 확정 행 (건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 620,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max(kafka_consumergroup_lag_sum{consumergroup=\"coupon-issue-group\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_coupon_issued_rows)",
+     "legendFormat": "확정(DB 발급 행)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 71,
+   "type": "timeseries",
+   "title": "주 Redis 10초 정지 중 쿠폰 발급(초당 100건) — 발행 누계 · 확정 행 · 랙 (건) · 서킷 OPEN 서버 수",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 710,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"}) - sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"} @ start())",
+     "legendFormat": "발행(토픽 적재) 누계",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_coupon_issued_rows)",
+     "legendFormat": "확정(DB 발급 행, 쿠폰별)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "max(kafka_consumergroup_lag_sum{consumergroup=\"coupon-issue-group\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "D",
+     "expr": "sum(resilience4j_circuitbreaker_state{name=\"redis-coupon\",state=\"open\"})",
+     "legendFormat": "쿠폰 Redis 서킷 OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
    "id": 51,
    "type": "timeseries",
    "title": "PG 장애(500 · 5초) 중 PG 호출 수(건/초)와 서킷 OPEN 서버 수 — 격리 켬 · 끔",
