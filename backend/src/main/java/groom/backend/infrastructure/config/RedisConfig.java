@@ -1,5 +1,7 @@
 package groom.backend.infrastructure.config;
 
+import groom.backend.infrastructure.cache.ProductDetailCache;
+
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.PropertyAccessor;
@@ -102,11 +104,12 @@ public class RedisConfig {
                 .build();
     }
 
-    // 결제 완료 신호 · 쿠폰 발급 완료 신호 채널을 인스턴스당 구독 하나(한 컨테이너 · 한 연결)로 듣는다 - 깨울 대기자를 찾는 일만 하고 DB 는 건드리지 않는다
+    // 결제 완료 신호 · 쿠폰 발급 완료 신호 · 상품 L1 무효화 채널을 인스턴스당 구독 하나(한 컨테이너 · 한 연결)로 듣는다 - 대기자를 깨우거나 L1 항목을 지우는 일만 하고 DB 는 건드리지 않는다
     // 구독이 끊기면 컨테이너가 재연결한다. 그동안 놓친 메시지는 대기자의 폴링 · 재확인 간격 뒤 키 읽기가 메운다
     @Bean
     public RedisMessageListenerContainer confirmCompletionListenerContainer(
-            RedisConnectionFactory factory, ConfirmWaiters waiters, CouponIssueWaiters couponWaiters) {
+            RedisConnectionFactory factory, ConfirmWaiters waiters, CouponIssueWaiters couponWaiters,
+            ProductDetailCache productDetailCache) {
         RedisMessageListenerContainer container = new RedisMessageListenerContainer();
         container.setConnectionFactory(factory);
         container.addMessageListener(
@@ -115,6 +118,9 @@ public class RedisConfig {
         container.addMessageListener(
                 (message, pattern) -> couponWaiters.onMessage(new String(message.getBody(), StandardCharsets.UTF_8)),
                 new ChannelTopic(CouponIssueSignal.CHANNEL));
+        container.addMessageListener(
+                (message, pattern) -> productDetailCache.onEvictMessage(new String(message.getBody(), StandardCharsets.UTF_8)),
+                new ChannelTopic(ProductDetailCache.EVICT_CHANNEL));
         return container;
     }
 

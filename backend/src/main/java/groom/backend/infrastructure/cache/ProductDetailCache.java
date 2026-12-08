@@ -6,6 +6,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.Tags;
 import groom.backend.application.product.ProductStockRedisRepository;
 import groom.backend.domain.product.model.Product;
 import java.time.Duration;
@@ -41,11 +42,13 @@ import org.springframework.stereotype.Component;
 @Component
 public class ProductDetailCache {
 
-    private static final Duration VALUE_TTL = Duration.ofSeconds(30);
+    private static final Duration VALUE_TTL = Duration.ofMinutes(5);
     private static final Duration NEGATIVE_TTL = Duration.ofSeconds(5);
     // 포인터는 값보다 오래 산다 - 만료돼도 다음 읽기가 새 번호를 받아 DB 에서 채운다
     private static final Duration POINTER_TTL = Duration.ofHours(1);
     private static final Duration SEQ_TTL = Duration.ofHours(24);
+    /** 상품 쓰기를 커밋한 서버가 상품 id 를 알리면 모든 서버가 자기 L1 에서 지운다. 메시지는 "<body|quantity|all>:<상품 id>" */
+    public static final String EVICT_CHANNEL = "product-cache-evict";
 
     /** 본문과 수량 한 쌍 - 컨트롤러가 status 를 수량에서 파생한다 */
     public record ProductDetail(ProductBody body, int stock) {
@@ -65,22 +68,32 @@ public class ProductDetailCache {
     private final Counter l1Miss = Metrics.counter("product.detail.cache.l1.miss");
     private final Counter l2Hit = Metrics.counter("product.detail.cache.l2.hit");
     private final Counter l2Miss = Metrics.counter("product.detail.cache.l2.miss");
+    private final Counter publishFailed = Metrics.counter("product.detail.cache.evict.publish.failed");
 
     ProductDetailCache(StringRedisTemplate redis, JdbcTemplate jdbc, long l1TtlMs, long graceMs) {
         this(redis, jdbc, l1TtlMs, graceMs, 10_000L);
     }
 
+    // 시험용 - 본문과 수량의 L1 만료를 같은 값으로 둔다
+    ProductDetailCache(StringRedisTemplate redis, JdbcTemplate jdbc, long l1TtlMs, long graceMs, long quantityL2TtlMs) {
+        this(redis, jdbc, l1TtlMs, graceMs, quantityL2TtlMs, l1TtlMs);
+    }
+
     @Autowired
     public ProductDetailCache(StringRedisTemplate redis, JdbcTemplate jdbc,
-                              @Value("${product.cache.l1-ttl-ms:1000}") long l1TtlMs,
+                              @Value("${product.cache.l1-ttl-ms:30000}") long l1TtlMs,
                               @Value("${product.cache.old-version-grace-ms:5000}") long graceMs,
-                              @Value("${product.cache.quantity-l2-ttl-ms:10000}") long quantityL2TtlMs) {
+                              @Value("${product.cache.quantity-l2-ttl-ms:10000}") long quantityL2TtlMs,
+                              @Value("${product.cache.quantity-l1-ttl-ms:1000}") long quantityL1TtlMs) {
         this.redis = redis;
         this.jdbc = jdbc;
         this.graceMs = graceMs;
         this.quantityL2Ttl = Duration.ofMillis(quantityL2TtlMs);
+        // 상한 10만 건 - 넘치면 Caffeine 의 W-TinyLFU 가 덜 읽히는 상품부터 내보내므로 인기 상품이 L1 에 남는다
         this.bodies = Caffeine.newBuilder().expireAfterWrite(Duration.ofMillis(l1TtlMs)).maximumSize(100_000).build();
-        this.quantities = Caffeine.newBuilder().expireAfterWrite(Duration.ofMillis(l1TtlMs)).maximumSize(100_000).build();
+        this.quantities = Caffeine.newBuilder().expireAfterWrite(Duration.ofMillis(quantityL1TtlMs)).maximumSize(100_000).build();
+        Metrics.gauge("product.detail.cache.l1.entries", Tags.of("cache", "body"), bodies, Cache::estimatedSize);
+        Metrics.gauge("product.detail.cache.l1.entries", Tags.of("cache", "quantity"), quantities, Cache::estimatedSize);
     }
 
     static String pointerKey(UUID id) {
@@ -170,7 +183,7 @@ public class ProductDetailCache {
         return redis.opsForValue().get(pointerKey(id));
     }
 
-    // 30초 ± 10% - 같은 시각에 채워진 키가 한꺼번에 만료돼 DB 로 몰리지 않게 한다
+    // 만료 ± 10% - 같은 시각에 채워진 키가 한꺼번에 만료돼 DB 로 몰리지 않게 한다
     private static Duration jitter(Duration base) {
         double factor = 0.9 + ThreadLocalRandom.current().nextDouble() * 0.2;
         return Duration.ofMillis((long) (base.toMillis() * factor));
@@ -236,13 +249,37 @@ public class ProductDetailCache {
         return pair;
     }
 
-    /** product.stock · stock_mode 쓰기가 커밋된 뒤에 부른다 - L2 항목과 이 인스턴스의 수량 L1 을 지운다 */
+    /** product.stock · stock_mode 쓰기가 커밋된 뒤에 부른다 - L2 항목과 모든 서버의 수량 L1 을 지운다 */
     public void evictQuantity(UUID id) {
         quantities.invalidate(id);
         try {
             redis.delete(quantityKey(id));
         } catch (RuntimeException e) {
             logOnce("[PRODUCT_CACHE_WRITE_FAILED] id={} cause={}", id, e.toString());
+        }
+        publishEviction("quantity", id);
+    }
+
+    // L2 를 고친 뒤에 알린다 - 먼저 알리면 받은 서버가 옛 L2 값으로 L1 을 다시 채운다
+    // 실패해도 쓰기는 성공이다. Pub/Sub 은 놓친 메시지를 다시 주지 않으므로 그 서버의 옛 값은 L1 만료(본문 30초 · 수량 1초)까지다
+    private void publishEviction(String kind, UUID id) {
+        try {
+            redis.convertAndSend(EVICT_CHANNEL, kind + ":" + id);
+        } catch (RuntimeException e) {
+            publishFailed.increment();
+            logOnce("[PRODUCT_CACHE_EVICT_PUBLISH_FAILED] id={} cause={}", id, e.toString());
+        }
+    }
+
+    /** 구독한 메시지 - 보낸 서버 자신도 받는다 */
+    public void onEvictMessage(String message) {
+        String[] parts = message.split(":", 2);
+        UUID id = UUID.fromString(parts[1]);
+        if (!"quantity".equals(parts[0])) {
+            bodies.invalidate(id);
+        }
+        if (!"body".equals(parts[0])) {
+            quantities.invalidate(id);
         }
     }
 
@@ -262,6 +299,7 @@ public class ProductDetailCache {
         } catch (RuntimeException e) {
             logOnce("[PRODUCT_CACHE_WRITE_FAILED] id={} cause={}", id, e.toString());
         }
+        publishEviction("body", id);
     }
 
     /** 삭제가 커밋된 뒤 - 포인터를 지우고 부재 키를 쓴다. 옛 값 키는 짧은 만료로 정리한다 */
@@ -279,6 +317,7 @@ public class ProductDetailCache {
         } catch (RuntimeException e) {
             logOnce("[PRODUCT_CACHE_WRITE_FAILED] id={} cause={}", id, e.toString());
         }
+        publishEviction("all", id);
     }
 
     // 시험이 수량 L1 만 비운 상태(본문 L1 은 남음)를 만든다 - 운영에서는 두 항목의 쓰기 시각이 달라 만료 시점이 어긋날 수 있다
