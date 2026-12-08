@@ -24,6 +24,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -39,6 +41,9 @@ import org.springframework.stereotype.Component;
  * <p>수량이 커밋된 변경보다 뒤처지는 시간: 보통은 알림이 도착하는 ms 단위. 알림을 놓치면 L1 만료(30초)까지다. 최악은 커밋 전에 옛 값을 읽은 요청이 제거 뒤에 L2 를 채우는 경우로
  * 그 값이 L2 에 10초 남고 그 사이에 L1 을 채운 서버가 30초 더 보여 약 40초다. L2 만료를 늘리면 이 최악 값이 같은 만큼 늘고 DB 읽기는 그만큼 준다.
  * 플래시 REDIS 모드의 살아 있는 재고는 알림 없이 바뀌므로 L1 1초가 한계다
+ * <p>L1 에 본문이 없는 읽기는 Redis 를 한 번만 왕복한다 - Lua 하나가 부재 표시 · 포인터 · 본문 값 · 수량 · 살아 있는 재고를 함께 읽는다.
+ * 첫 접근 규칙: L2 에 본문이 없는 상품은 {@code product:{id}:seen}(5분, 같은 Lua 가 씀) 표시만 남기고 L2 를 채우지 않는다. 5분 안에 어느 서버든 다시 L1 · L2 에서 못 찾으면 그때 채운다 -
+ * 긴 꼬리의 한 번 읽히고 마는 상품에 포인터 · 값 · 수량 키를 쓰지 않는다
  * <p>부재: {@code nf:product:{id}} 5초. Redis 읽기 · 쓰기가 예외를 던지면 초당 1줄만 로그를 남기고 DB 가 답한다
  * <p>shortcut: 갱신 두 건의 커밋 뒤 단계가 뒤바뀌면 포인터가 옛 버전을 가리킬 수 있다, 그 값 키 만료(5분) 뒤 DB 가 다시 채워 스스로 풀리므로 순서 보장은 두지 않는다
  */
@@ -57,6 +62,37 @@ public class ProductDetailCache {
 
     /** 본문과 수량 한 쌍 - 컨트롤러가 status 를 수량에서 파생한다 */
     public record ProductDetail(ProductBody body, int stock) {
+    }
+
+    // shortcut: 값 키 이름을 Lua 안에서 포인터로 만든다 - 단일 Redis 에서만 동작하고, 클러스터로 가면 키에 해시 태그를 넣어야 한다
+    // KEYS: 부재 · 포인터 · 번호 · 수량 · 살아 있는 재고 · 접근 표시, ARGV: 값 키 앞부분 · 표시 만료(ms) · 포인터 만료(초) · 번호 만료(초)
+    // 반환: {부재('1'), 포인터, 본문, 수량, 살아 있는 재고, L2 를 채울지('1')} - 없는 항목은 nil
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> READ_SCRIPT = new DefaultRedisScript<>("""
+            if redis.call('EXISTS', KEYS[1]) == 1 then
+                return {'1'}
+            end
+            local pointer = redis.call('GET', KEYS[2])
+            local body = false
+            if pointer then
+                body = redis.call('GET', ARGV[1] .. pointer)
+            end
+            local fill = '1'
+            if not body then
+                if redis.call('SET', KEYS[6], '1', 'NX', 'PX', ARGV[2]) then
+                    fill = '0'
+                elseif not pointer then
+                    pointer = tostring(redis.call('INCR', KEYS[3]))
+                    redis.call('EXPIRE', KEYS[3], ARGV[4])
+                    redis.call('SET', KEYS[2], pointer, 'EX', ARGV[3])
+                end
+            end
+            return {false, pointer, body, redis.call('GET', KEYS[4]), redis.call('GET', KEYS[5]), fill}
+            """, List.class);
+
+    // 한 번의 왕복으로 읽은 것. Redis 를 못 읽었으면 전부 비고 fill 이 false 다
+    private record L2Read(boolean absent, String pointer, String body, String quantity, String liveStock, boolean fill,
+                          long quantityEvictionsBefore) {
     }
 
     // 수량 L1 의 한 항목 - live 는 플래시 REDIS 모드(살아 있는 재고 카운터)라 알림 없이 바뀌는 값
@@ -128,6 +164,10 @@ public class ProductDetailCache {
         return "product:" + id + ":vseq";
     }
 
+    static String seenKey(UUID id) {
+        return "product:" + id + ":seen";
+    }
+
     static String quantityKey(UUID id) {
         return "product:" + id + ":qty";
     }
@@ -138,11 +178,22 @@ public class ProductDetailCache {
 
     /** 본문과 수량을 읽는다. 상품이 없으면 빈 값이다. loader 는 L1 · L2 가 모두 비었을 때만 부른다 */
     public Optional<ProductDetail> read(UUID id, Function<UUID, Optional<Product>> loader) {
-        Optional<ProductBody> body = readBody(id, loader);
+        L2Read l2 = null;
+        ProductBody cached = bodies.getIfPresent(id);
+        Optional<ProductBody> body;
+        if (cached != null) {
+            l1Hit.increment();
+            body = Optional.of(cached);
+        } else {
+            l1Miss.increment();
+            long evictionsBefore = bodyEvictions.get();
+            l2 = l2Enabled ? readL2(id) : null;
+            body = readBody(id, l2, evictionsBefore, loader);
+        }
         if (body.isEmpty()) {
             return Optional.empty();
         }
-        OptionalInt stock = quantity(id, body.get());
+        OptionalInt stock = quantity(id, body.get(), l2);
         if (stock.isEmpty()) {
             // 다른 인스턴스가 지운 상품 - 이 인스턴스의 L1 본문이 남아 있어도 없는 상품이다
             bodies.invalidate(id);
@@ -152,31 +203,41 @@ public class ProductDetailCache {
         return Optional.of(new ProductDetail(body.get(), stock.getAsInt()));
     }
 
-    private Optional<ProductBody> readBody(UUID id, Function<UUID, Optional<Product>> loader) {
-        ProductBody cached = bodies.getIfPresent(id);
-        if (cached != null) {
-            l1Hit.increment();
-            return Optional.of(cached);
+    private L2Read readL2(UUID id) {
+        // 수량 무효화 횟수는 읽기 전에 적는다 - 이 왕복이 가져온 수량이 L1 에 담기기 전에 알림이 지나갈 수 있다
+        long quantityEvictionsBefore = quantityEvictions.get(stripe(id));
+        try {
+            List<?> reply = redis.execute(READ_SCRIPT,
+                    List.of(negativeKey(id), pointerKey(id), sequenceKey(id), quantityKey(id),
+                            ProductStockRedisRepository.STOCK_KEY_PREFIX + id, seenKey(id)),
+                    valueKey(id, ""), String.valueOf(VALUE_TTL.toMillis()), String.valueOf(POINTER_TTL.toSeconds()),
+                    String.valueOf(SEQ_TTL.toSeconds()));
+            if ("1".equals(reply.get(0))) {
+                return new L2Read(true, null, null, null, null, false, quantityEvictionsBefore);
+            }
+            return new L2Read(false, (String) reply.get(1), (String) reply.get(2), (String) reply.get(3), (String) reply.get(4),
+                    "1".equals(reply.get(5)), quantityEvictionsBefore);
+        } catch (RuntimeException e) {
+            logOnce("[PRODUCT_CACHE_READ_FAILED] id={} cause={}", id, e.toString());
+            return new L2Read(false, null, null, null, null, false, quantityEvictionsBefore);
         }
-        l1Miss.increment();
-        long evictionsBefore = bodyEvictions.get();
-        String pointer = null;
-        if (l2Enabled) {
-            try {
-                if (Boolean.TRUE.equals(redis.hasKey(negativeKey(id)))) {
-                    return Optional.empty();
-                }
-                pointer = pointerOf(id);
-                String json = redis.opsForValue().get(valueKey(id, pointer));
-                if (json != null) {
-                    ProductBody body = mapper.readValue(json, ProductBody.class);
+    }
+
+    // L1 에 없을 때 - L2 에서 읽은 것이 있으면 그것을, 아니면 DB 를 읽는다. l2 는 L2 를 끄면 null 이다
+    private Optional<ProductBody> readBody(UUID id, L2Read l2, long evictionsBefore, Function<UUID, Optional<Product>> loader) {
+        if (l2 != null) {
+            if (l2.absent()) {
+                return Optional.empty();
+            }
+            if (l2.body() != null) {
+                try {
+                    ProductBody body = mapper.readValue(l2.body(), ProductBody.class);
                     cacheBody(id, body, evictionsBefore);
                     l2Hit.increment();
                     return Optional.of(body);
+                } catch (JsonProcessingException e) {
+                    logOnce("[PRODUCT_CACHE_READ_FAILED] id={} cause={}", id, e.toString());
                 }
-            } catch (RuntimeException | JsonProcessingException e) {
-                logOnce("[PRODUCT_CACHE_READ_FAILED] id={} cause={}", id, e.toString());
-                pointer = null;
             }
             l2Miss.increment();
         }
@@ -187,7 +248,7 @@ public class ProductDetailCache {
         }
         ProductBody body = ProductBody.from(loaded.get());
         cacheBody(id, body, evictionsBefore);
-        String fillPointer = pointer;
+        String fillPointer = l2 != null && l2.fill() ? l2.pointer() : null;
         if (fillPointer != null) {
             writeQuietly(() -> redis.opsForValue().set(valueKey(id, fillPointer), json(body), jitter(VALUE_TTL)), id);
         }
@@ -208,18 +269,6 @@ public class ProductDetailCache {
         }
     }
 
-    // 포인터가 없으면 새 번호를 받아 만든다(동시에 만들면 먼저 쓴 쪽이 이긴다)
-    private String pointerOf(UUID id) {
-        String pointer = redis.opsForValue().get(pointerKey(id));
-        if (pointer != null) {
-            return pointer;
-        }
-        Long next = redis.opsForValue().increment(sequenceKey(id));
-        redis.expire(sequenceKey(id), SEQ_TTL);
-        redis.opsForValue().setIfAbsent(pointerKey(id), String.valueOf(next), POINTER_TTL);
-        return redis.opsForValue().get(pointerKey(id));
-    }
-
     // 만료 ± 10% - 같은 시각에 채워진 키가 한꺼번에 만료돼 DB 로 몰리지 않게 한다
     private static Duration jitter(Duration base) {
         double factor = 0.9 + ThreadLocalRandom.current().nextDouble() * 0.2;
@@ -234,14 +283,15 @@ public class ProductDetailCache {
         }
     }
 
-    private OptionalInt quantity(UUID id, ProductBody body) {
+    // l2 는 이번 요청이 본문을 읽으며 함께 가져온 것 - 본문이 L1 에 있었거나 L2 를 끄면 null 이다
+    private OptionalInt quantity(UUID id, ProductBody body, L2Read l2) {
         Quantity cached = quantities.getIfPresent(id);
         if (cached != null) {
             return OptionalInt.of(cached.stock());
         }
         int stripe = stripe(id);
-        long evictionsBefore = quantityEvictions.get(stripe);
-        Optional<Quantity> loaded = loadQuantity(id, body);
+        long evictionsBefore = l2 == null ? quantityEvictions.get(stripe) : l2.quantityEvictionsBefore();
+        Optional<Quantity> loaded = loadQuantity(id, body, l2);
         loaded.ifPresent(value -> {
             quantities.put(id, value);
             // 읽는 사이에 무효화가 지나갔으면 옛 수량일 수 있다 - cacheBody 와 같다
@@ -262,8 +312,8 @@ public class ProductDetailCache {
     }
 
     // 행이 없으면 빈 값이다(예외로 올리지 않는다)
-    private Optional<Quantity> loadQuantity(UUID id, ProductBody body) {
-        String[] pair = readPair(id);
+    private Optional<Quantity> loadQuantity(UUID id, ProductBody body, L2Read l2) {
+        String[] pair = readPair(id, l2);
         if (pair == null) {
             return Optional.empty();
         }
@@ -271,7 +321,8 @@ public class ProductDetailCache {
         boolean live = body.flashSale() && "REDIS".equals(pair[1]);
         if (live) {
             try {
-                String counter = redis.opsForValue().get(ProductStockRedisRepository.STOCK_KEY_PREFIX + id);
+                String counter = l2 != null ? l2.liveStock()
+                        : redis.opsForValue().get(ProductStockRedisRepository.STOCK_KEY_PREFIX + id);
                 if (counter != null) {
                     return Optional.of(new Quantity(Integer.parseInt(counter), true));
                 }
@@ -283,9 +334,9 @@ public class ProductDetailCache {
     }
 
     // {재고, 재고모드} 한 쌍. L2 → DB 순이고 DB 에서 읽으면 L2 를 채운다. 행이 없으면 null
-    private String[] readPair(UUID id) {
+    private String[] readPair(UUID id, L2Read l2) {
         try {
-            String cached = l2Enabled ? redis.opsForValue().get(quantityKey(id)) : null;
+            String cached = l2 != null ? l2.quantity() : l2Enabled ? redis.opsForValue().get(quantityKey(id)) : null;
             if (cached != null) {
                 String[] pair = cached.split(":", 2);
                 Integer.parseInt(pair[0]);
@@ -301,7 +352,8 @@ public class ProductDetailCache {
             return null;
         }
         String[] pair = {String.valueOf(((Number) rows.get(0).get("stock")).intValue()), String.valueOf(rows.get(0).get("stock_mode"))};
-        if (l2Enabled) {
+        // 본문을 방금 읽은 요청은 첫 접근 규칙을 따른다. 본문이 L1 에 있던 요청은 이미 접근한 상품이다
+        if (l2Enabled && (l2 == null || l2.fill())) {
             writeQuietly(() -> redis.opsForValue().set(quantityKey(id), pair[0] + ":" + pair[1], quantityL2Ttl), id);
         }
         return pair;

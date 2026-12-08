@@ -1,6 +1,8 @@
 package groom.backend.infrastructure.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -15,6 +17,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import groom.backend.domain.product.model.Product;
 import groom.backend.domain.product.model.enums.ProductCategory;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +29,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -38,7 +42,17 @@ class ProductDetailCacheTtlTest {
     private final ValueOperations<String, String> values = mock(ValueOperations.class);
     private final UUID id = UUID.randomUUID();
 
+// L1 에 없는 읽기는 Lua 한 번이다 - 흉내 낸 값(values)으로 같은 응답을 만든다
+    private void givenReadScript() {
+        when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenAnswer(invocation -> {
+            String pointer = values.get(ProductDetailCache.pointerKey(id));
+            return Arrays.asList(null, pointer, values.get(ProductDetailCache.valueKey(id, pointer)),
+                    values.get(ProductDetailCache.quantityKey(id)), values.get("product:stock:" + id), "1");
+        });
+    }
+
     private AnnotationConfigApplicationContext start(Map<String, Object> properties) {
+        givenReadScript();
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", properties));
         context.registerBean(StringRedisTemplate.class, () -> redis);
