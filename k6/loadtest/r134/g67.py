@@ -14,6 +14,7 @@ import uuid
 from stack import *
 
 cmd = sys.argv[1]
+BUNDLE = os.environ.get('G7_BUNDLE', 'g7')  # 수정 후 측정은 다른 이름으로 - 앞의 행을 덮거나 섞지 않게
 TOPIC, GROUP, KB = 'coupon-issue-requests', 'coupon-issue-group', 'docker exec kafka {} --bootstrap-server localhost:9093'
 
 
@@ -67,7 +68,7 @@ def boot(qty, token_host='redis-token', warm=True):
     reset_db()
     warm_cid = new_coupon(500, 'r134 warmup coupon') if warm else None
     cid = new_coupon(qty)
-    img = backends('groom-backend:after', [], tag='g67', TOKEN_REDIS_HOST=token_host, COUPON_ISSUE_STRATEGY='kafka')
+    img = backends(os.environ.get('G7_IMAGE', 'groom-backend:after'), [], tag='g67', TOKEN_REDIS_HOST=token_host, COUPON_ISSUE_STRATEGY='kafka')
     assert wait(lambda: redis(f"get coupon:{{{cid}}}:stock").strip() == str(qty), 60), 'redis stock not warmed'
     strategy = sh(f'docker exec {B[0]} printenv COUPON_ISSUE_STRATEGY').strip()
     assert strategy == 'kafka', strategy
@@ -163,7 +164,7 @@ def pct(v, p):
 
 def outage(mode, runs):
     for i in range(1, runs + 1):
-        d = f'{OUT}/g67/outage-{mode}-{i}'
+        d = f'{OUT}/{BUNDLE}-runs/outage-{mode}-{i}'
         for attempt in range(20):
             sh('docker start redis', check=False)
             cid, img = boot(1000, 'redis-token' if mode == 'split' else 'redis')
@@ -214,7 +215,7 @@ def outage(mode, runs):
                'during_stop_p95_ms': round(1000 * pct([float(r[4]) for r in inside], 95)) if inside else None,
                'during_stop_p50_ms': round(1000 * pct([float(r[4]) for r in inside], 50)) if inside else None,
                'fallback_log_lines': logs.count('COUPON_REDIS_UNAVAILABLE_DB_FALLBACK'), 'dlq': offsets('coupon-issue-dlq') - d0, **counts(cid)}
-        save('g7', row)
+        save(BUNDLE, row)
         annotate('G7', run['start_ms'], run['end_ms'], f'쿠폰 부하 · 토큰 저장소 {"분리" if mode == "split" else "공용"} ({i}회)')
         annotate('G7', marks['stop'], marks['start'], f'주 Redis 정지 ({i}회, {mode})')
         print(json.dumps(row), flush=True)
@@ -223,14 +224,23 @@ def outage(mode, runs):
 def recover(runs):
     for i in range(1, runs + 1):
         cid, img = boot(1000)
-        first = issue('g7-recover-a', f'{OUT}/g67/recover-a-{i}', cid, 100, 5)
+        first = issue('g7-recover-a', f'{OUT}/{BUNDLE}-runs/recover-a-{i}', cid, 100, 5)
         wait(lambda: lag() == 0, 120)
         time.sleep(3)
         before = counts(cid)
+        # 앱 재시작 회차는 앱을 먼저 세운다 - 떠 있는 앱의 5초 검사가 재시작 전에 키를 되살리면 부팅 복구를 잰 것이 아니다
+        app_restart = os.environ.get('G7_APP_RESTART') == '1'
+        if app_restart:
+            sh(f'docker stop {B[0]} {B[1]}')
         redis('flushall')
         t = now_ms()
         sh('docker restart -t 0 redis')
         wait(lambda: sh('docker exec redis redis-cli ping', check=False).strip() == 'PONG', 60)
+        app_start = None
+        if app_restart:
+            assert redis(f'get coupon:{{{cid}}}:stock') == '', 'key present before app start'
+            app_start = time.time()
+            sh(f'docker start {B[0]} {B[1]}')
         # 재고 키 복구는 부팅 때와 /actuator/health 호출 때만 돈다 - G7_HEALTH_POLL=1 이면 로드밸런서처럼 5초마다 두 서버의 health 를 부른다
         poll = os.environ.get('G7_HEALTH_POLL') == '1'
 
@@ -240,15 +250,18 @@ def recover(runs):
                 healthy('backend2')
             return redis(f'get coupon:{{{cid}}}:stock') != ''
 
-        key_back = wait(key_present, 90, 5 if poll else 1)
+        key_back = wait(key_present, 150, 5 if poll else 1)
+        since_app_start = round(time.time() - app_start, 1) if app_start and key_back is not None else None
+        if app_restart:
+            wait_healthy()  # 키가 돌아온 시각을 잰 뒤에 - health 호출도 복구를 부른다
         after_restart = counts(cid)
-        second = issue('g7-recover-b', f'{OUT}/g67/recover-b-{i}', cid, 100, 15)
+        second = issue('g7-recover-b', f'{OUT}/{BUNDLE}-runs/recover-b-{i}', cid, 100, 15)
         wait(lambda: lag() == 0, 120)
         time.sleep(10)
-        row = {'cmd': 'recover', 'health_poll': poll, 'run': i, 'coupon': cid, 'start_ms': first['start_ms'], 'end_ms': second['end_ms'], 'flush_ms': t,
+        row = {'cmd': 'recover', 'health_poll': poll, 'app_restart': app_restart, 'key_back_since_app_start_s': since_app_start, 'run': i, 'coupon': cid, 'start_ms': first['start_ms'], 'end_ms': second['end_ms'], 'flush_ms': t,
                'start_utc': first['start_utc'], 'end_utc': second['end_utc'], 'before_flush': before, 'stock_key_back_s': key_back,
                'after_restart': after_restart, 'second': accept_stats(second), **counts(cid)}
-        save('g7', row)
+        save(BUNDLE, row)
         annotate('G7', t, t + 3000, f'Redis 비우고 재기동 ({i}회)')
         print(json.dumps(row), flush=True)
 
