@@ -76,7 +76,19 @@ public class CouponIssueHealthIndicator implements HealthIndicator {
     // Redis 가 비워졌다면 전용 스레드에서 복구가 돈다
     // 복구가 예외로 끝나도 다음 검사가 다시 예약한다 - Redis 장애는 접수가 503 으로, Redis 헬스가 따로 알린다
     private void scheduleRecoveryIfDue() {
-        if (!dueForStockCheck() || !recoveryScheduled.compareAndSet(false, true)) {
+        if (dueForStockCheck()) {
+            scheduleRecovery();
+        }
+    }
+
+    // health 를 아무도 부르지 않는 배치에서도 비워진 Redis 를 되세운다. 검사는 활성 쿠폰의 재고 키를 읽기만 하고, 모두 있으면 아무것도 쓰지 않는다
+    @Scheduled(fixedDelayString = "${coupon.recovery.check-ms:5000}", initialDelayString = "${coupon.recovery.check-ms:5000}")
+    public void checkStockKeys() {
+        scheduleRecovery();
+    }
+
+    private void scheduleRecovery() {
+        if (!recoveryScheduled.compareAndSet(false, true)) {
             return;
         }
         recoveryExecutor.execute(() -> {

@@ -99,7 +99,7 @@ public class CouponStockRecoveryService {
     /**
      * 재고 키가 없는 활성 쿠폰이 하나라도 있으면 {@link #recoverAll()} 을 돌린다
      *
-     * <p>호출처는 부팅 워밍업과 헬스 체크다. Redis 가 비워진 뒤 재기동 없이도 복구가 돌게 하려는 것이다
+     * <p>호출처는 부팅 워밍업, 헬스 체크, 주기 검사({@code coupon.recovery.check-ms})다. Redis 가 비워진 뒤 재기동 없이도 복구가 돌게 하려는 것이다
      * 키가 모두 있으면 DB 발급 수도 세지 않는다 - 헬스 체크마다 쿠폰 전체의 COUNT 를 돌릴 이유가 없다
      *
      * @return 복구를 돌렸으면 true
