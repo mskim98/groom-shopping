@@ -19,6 +19,8 @@ public class PaymentCompensationRepositoryImpl implements PaymentCompensationRep
     // FOR UPDATE SKIP LOCKED 를 걸어 다른 인스턴스가 잠근 행을 건너뛰고,
     // 그 결과를 바로 UPDATE...RETURNING 으로 커밋해 조회와 선점 사이에 틈이 없다
     // 고른 행은 MATERIALIZED CTE 로 한 번만 정한다 - WHERE id IN (… LIMIT … SKIP LOCKED) 는 실행 계획에 따라 LIMIT 보다 많은 행을 집는다
+    // 선점 시각은 DB 의 now() 가 아니라 앱이 넘기는 :now 다 - 회수 기준(:staleThreshold)도 앱 시각이라, DB 세션 시간대가 앱의 저장 기준과 다르면
+    // (컨테이너: DB UTC · 앱 Asia/Seoul) 방금 선점한 행이 9시간 묵은 것으로 보여 다른 서버가 다시 집고 같은 취소를 두 번 보낸다
     private static final String ACQUIRE_RETRYABLE_SQL = """
             WITH picked AS MATERIALIZED (
                 SELECT id
@@ -30,7 +32,7 @@ public class PaymentCompensationRepositoryImpl implements PaymentCompensationRep
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED)
             UPDATE payment_compensation c
-            SET status = 'PROCESSING', updated_at = now()
+            SET status = 'PROCESSING', updated_at = :now
             FROM picked WHERE c.id = picked.id
             RETURNING c.*
             """;
