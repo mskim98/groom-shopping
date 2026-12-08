@@ -317,8 +317,8 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (label) (r134_compensation_rows)",
-     "legendFormat": "보상 행 {{label}}",
+     "expr": "sum(r134_compensation_rows{label=\"PENDING\"}) or vector(0)",
+     "legendFormat": "대기 (PENDING)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -326,8 +326,35 @@
     },
     {
      "refId": "B",
-     "expr": "increase(r134_log_total{label=\"comp_success\"}[30s])",
-     "legendFormat": "30초당 취소 성공",
+     "expr": "sum(r134_compensation_rows{label=\"PROCESSING\"}) or vector(0)",
+     "legendFormat": "처리 중 (PROCESSING)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "sum(r134_compensation_rows{label=\"SUCCEEDED\"}) or vector(0)",
+     "legendFormat": "취소 완료 (SUCCEEDED)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "D",
+     "expr": "sum(r134_compensation_rows{label=\"FAILED\"}) or vector(0)",
+     "legendFormat": "취소 실패 (FAILED)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "E",
+     "expr": "clamp_min((sum(r134_compensation_rows{label=\"SUCCEEDED\"}) or vector(0)) - (sum(r134_compensation_rows{label=\"SUCCEEDED\"} offset 30s) or vector(0)), 0)",
+     "legendFormat": "직전 30초에 늘어난 취소 완료",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -390,8 +417,8 @@
     },
     {
      "refId": "B",
-     "expr": "r134_log_total{label=\"comp_batch_skip\"}",
-     "legendFormat": "OPEN 이라 생략한 회차(누계)",
+     "expr": "r134_log_total{label=\"comp_batch_skip\"} - r134_log_total{label=\"comp_batch_skip\"} @ start()",
+     "legendFormat": "OPEN 이라 생략한 회차(누계, 서버 2대 합)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -399,8 +426,8 @@
     },
     {
      "refId": "C",
-     "expr": "r134_log_total{label=\"comp_batch_run\"}",
-     "legendFormat": "실행한 회차(누계)",
+     "expr": "r134_log_total{label=\"comp_batch_run\"} - r134_log_total{label=\"comp_batch_run\"} @ start()",
+     "legendFormat": "실행한 회차(누계, 서버 2대 합)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
