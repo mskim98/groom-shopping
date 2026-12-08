@@ -197,7 +197,7 @@
   {
    "id": 14,
    "type": "bargauge",
-   "title": "서버 강제 종료 10회 부하 뒤 DB 대조 (건, 3회 중앙값, 미완료 = PG 승인됐는데 DONE 아님) — Outbox 도입 전(재구성) · 후",
+   "title": "서버 강제 종료 10회 부하 뒤 DB 대조 (건, 2회 평균, 미완료 = PG 승인됐는데 DONE 아님) — Outbox 도입 전(재구성) · 후",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -1218,7 +1218,7 @@
   {
    "id": 93,
    "type": "timeseries",
-   "title": "L1 · L2 적중률 (%, 서버 2대 합, 본문 L1 30초 · L2 5분, 초당 4,000건, 상품 100만 · Zipf)",
+   "title": "L1 · L2 적중률 (%, 서버 2대 합, 본문 L1 30초 · L2 5분 · 수량 L1 30초, 초당 4,000건, 상품 100만 · Zipf)",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -1282,7 +1282,7 @@
   {
    "id": 94,
    "type": "timeseries",
-   "title": "상품 상세 조회 p95 응답 시간 (캐시 없음 · L1 만 · L1+L2, 초당 4,000건, 상품 100만 · Zipf)",
+   "title": "상품 상세 조회 p95 응답 시간 (캐시 없음 · L1 만 · L1+L2, 수량 L1 1초 · 30초, 초당 4,000건)",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -1355,7 +1355,7 @@
   {
    "id": 95,
    "type": "timeseries",
-   "title": "Redis 처리 명령 수 (건/초, 캐시 없음 → L1 만 → L1+L2, 초당 4,000건, 상품 100만 · Zipf)",
+   "title": "Redis 처리 명령 수 (건/초, 초당 4,000건, 상품 100만 · Zipf)",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -1428,7 +1428,7 @@
   {
    "id": 96,
    "type": "timeseries",
-   "title": "앱 · DB CPU (%, 100 = 코어 1개, 캐시 없음 → L1 만 → L1+L2, 초당 4,000건)",
+   "title": "앱 · DB CPU (%, 100 = 코어 1개, 초당 4,000건)",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -1463,6 +1463,152 @@
    "fieldConfig": {
     "defaults": {
      "unit": "percent",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 97,
+   "type": "timeseries",
+   "title": "DB 연결 획득 수 (건/초, 서버 2대 합, 초당 4,000건, 수량 L1 1초 → 30초)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 970,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(hikaricp_connections_acquire_seconds_count{job=\"measure-backend\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before\"}[4s]))",
+     "legendFormat": "캐시 없음",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(hikaricp_connections_acquire_seconds_count{job=\"measure-backend\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-only\"}[4s]))",
+     "legendFormat": "L1 만",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(rate(hikaricp_connections_acquire_seconds_count{job=\"measure-backend\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L1+L2",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ops",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 98,
+   "type": "timeseries",
+   "title": "상품 상세 서버 처리 시간 평균 (서버 2대, 초당 4,000건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 980,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(http_server_requests_seconds_sum{uri=\"/v1/product/{id}\"}[10s])) / sum(rate(http_server_requests_seconds_count{uri=\"/v1/product/{id}\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before\"}[4s]))",
+     "legendFormat": "캐시 없음",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(http_server_requests_seconds_sum{uri=\"/v1/product/{id}\"}[10s])) / sum(rate(http_server_requests_seconds_count{uri=\"/v1/product/{id}\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-only\"}[4s]))",
+     "legendFormat": "L1 만",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(rate(http_server_requests_seconds_sum{uri=\"/v1/product/{id}\"}[10s])) / sum(rate(http_server_requests_seconds_count{uri=\"/v1/product/{id}\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L1+L2",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
      "min": 0,
      "custom": {
       "lineWidth": 2,
@@ -1748,7 +1894,9 @@
       93,
       94,
       95,
-      96
+      96,
+      97,
+      98
      ]
     }
    }
