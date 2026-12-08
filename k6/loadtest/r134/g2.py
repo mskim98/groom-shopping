@@ -45,9 +45,9 @@ try:
         psql('DROP TRIGGER IF EXISTS inj_order ON orders')
         redis('del cb:toss:open_until cb:toss-cancel:open_until')
         reset_db()
-        backends('groom-backend:after', [], tag='g2')
+        backends(os.environ.get('G2_IMAGE', 'groom-backend:after'), [], tag='g2')
         psql('DELETE FROM payment_compensation')
-        d = f'{OUT}/g2/{scenario}-{i}'
+        d = f"{OUT}/{os.environ.get('G2_BUNDLE', 'g2')}/{scenario}-{i}"
         state = {}
 
         def before_attempt():
@@ -69,7 +69,7 @@ try:
             time.sleep(8)
 
         run = run_k6(f'g2-{scenario}', 'k6/scripts/confirm-fixed.js', f'{d}/load',
-                     [f'ORDERS_FILE=/k6/loadtest/r134/out/g2/{scenario}-{i}/orders.json', f'TARGET_RPS={N_RPS}', f'HOLD_S={HOLD}', 'MAX_VUS=200'],
+                     [f"ORDERS_FILE=/k6/loadtest/r134/out/{os.environ.get('G2_BUNDLE', 'g2')}/{scenario}-{i}/orders.json", f'TARGET_RPS={N_RPS}', f'HOLD_S={HOLD}', 'MAX_VUS=200'],
                      before_attempt=before_attempt, accept_noise=True)  # 건수만(R134-5) - 소음 회차의 지연값은 기록에 쓰지 않는다
         ids = ','.join(f"'{o['orderId']}'" for o in json.load(open(f'{d}/orders.json'))['orders'])
         pay = f'(SELECT id FROM payment WHERE order_id IN ({ids}))'
@@ -122,7 +122,7 @@ try:
                'approve_to_cancel_p50_s': pct(lat, 50), 'approve_to_cancel_p95_s': pct(lat, 95), 'approve_to_cancel_max_s': pct(lat, 100),
                'batch_runs': logs.count('PAYMENT_COMPENSATION_BATCH] Retrying'), 'batch_skips': logs.count('PAYMENT_COMPENSATION_BATCH_SKIP'),
                'batch_forced_open': logs.count('PAYMENT_COMPENSATION_BATCH_CARRIED'), 'series': series}
-        save('g2', row)
+        save(os.environ.get('G2_BUNDLE', 'g2'), row)
         annotate('G2', run['start_ms'], run['end_ms'], f'후처리 실패 확정 {N_RPS * HOLD}건 ({scenario} {i}회)')
         if restored:
             annotate('G2', run['start_ms'], restored, f'PG 취소 500 ({i}회)')
