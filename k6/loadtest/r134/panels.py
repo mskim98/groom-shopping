@@ -36,7 +36,7 @@ PANELS = {
     13: {'title': 'DB 읽기 실패 30초 — 컨슈머 랙(건)과 db-ledger 회로 OPEN 서버 수', 'unit': 'short', 'calcs': ['max'],
          'q': [('sum(kafka_consumergroup_lag{consumergroup="payment-event-group",topic="payment-events"})', '컨슈머 랙'),
                ('sum(resilience4j_circuitbreaker_state{name="db-ledger",state="open"})', '회로 OPEN 서버 수')]},
-    14: {'title': '서버 강제 종료 10회 부하 뒤 DB 대조 (건, 3회 중앙값, 미완료 = PG 승인됐는데 DONE 아님) — Outbox 도입 전(재구성) · 후', 'unit': 'short', 'type': 'bargauge',
+    14: {'title': '서버 강제 종료 10회 부하 뒤 DB 대조 (건, 2회 평균, 미완료 = PG 승인됐는데 DONE 아님) — Outbox 도입 전(재구성) · 후', 'unit': 'short', 'type': 'bargauge',
          'q': [(f'r134_g1_count{{order="{o}"}}', '{{series}}') for o in ('1b', '1a', '2b', '2a', '3b', '3a')]},
     21: {'title': '보상 행 상태별 건수와 30초(배치 1회차)당 PG 취소 성공 수 (건) — 후처리 실패 200건', 'unit': 'short', 'calcs': ['max', 'lastNotNull'],
          'q': [('sum(r134_compensation_rows{label="PENDING"}) or vector(0)', '대기 (PENDING)'),
