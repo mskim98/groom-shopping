@@ -76,9 +76,11 @@ public class CouponStockRecoveryService {
             if (mark == null) {
                 return;
             }
-            couponStockRedisRepository.reflectIssued(couponId, couponIssueRepository.findUserIdsByCouponId(couponId));
-            bypassed.remove(couponId, mark);
-            log.warn("[COUPON_BYPASS_REFLECTED] couponId={}", couponId);
+            // 재고 키가 없으면 표시를 남긴다 - 복구가 이 발급보다 먼저 센 값을 심을 수 있어, 키가 선 뒤에 다시 반영한다
+            if (couponStockRedisRepository.reflectIssued(couponId, couponIssueRepository.findUserIdsByCouponId(couponId))) {
+                bypassed.remove(couponId, mark);
+                log.warn("[COUPON_BYPASS_REFLECTED] couponId={}", couponId);
+            }
         } finally {
             lock.unlock();
         }
@@ -172,6 +174,9 @@ public class CouponStockRecoveryService {
         }
         long quantity = coupon.getQuantity() == null ? 0L : coupon.getQuantity();
         long confirmed = couponIssueRepository.countByCoupon_Id(couponId);
+        List<Long> issuedUsers = couponIssueRepository.findUserIdsByCouponId(couponId);
+        // 세고 나서 명단을 읽는 사이에 DB 경로가 발급했으면 명단이 더 크다 - 명단에 든 사람의 몫은 재고에서도 빠져야 한다
+        confirmed = Math.max(confirmed, issuedUsers.size());
         long remaining = quantity - confirmed;
 
         if (remaining < 0) {
@@ -182,8 +187,7 @@ public class CouponStockRecoveryService {
         }
         // 명단이 먼저다. 재고 키가 먼저 생기면 명단이 비어 있는 동안 이미 받은 사용자가 게이트를 다시 통과한다
         // 키가 없는 동안 접수는 NOT_INITIALIZED 로 503 을 받으므로 이 순서로 열어도 닫힌 채 복원된다
-        couponStockRedisRepository.addIssuedUsers(couponId,
-                couponIssueRepository.findUserIdsByCouponId(couponId));
+        couponStockRedisRepository.addIssuedUsers(couponId, issuedUsers);
         boolean planted = couponStockRedisRepository.initStockIfAbsent(couponId, remaining);
         if (planted) {
             log.warn("[COUPON_STOCK_RECOVERED] couponId={}, remaining={}, confirmed={}",

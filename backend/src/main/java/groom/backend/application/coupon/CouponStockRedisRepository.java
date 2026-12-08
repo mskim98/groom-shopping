@@ -334,14 +334,22 @@ public class CouponStockRedisRepository {
         return added == null ? 0L : added;
     }
 
-    /** 게이트 밖(DB 경로)에서 발급된 사용자를 명단과 재고에 반영한다 */
-    public void reflectIssued(Long couponId, List<Long> userIds) {
+    /**
+     * 게이트 밖(DB 경로)에서 발급된 사용자를 명단과 재고에 반영한다
+     *
+     * @return 재고 키가 없어 아무것도 쓰지 않았으면 false
+     */
+    public boolean reflectIssued(Long couponId, List<Long> userIds) {
         List<String> keys = List.of(stockKey(couponId), issuedUsersKey(couponId));
         for (int from = 0; from < userIds.size(); from += REFLECT_CHUNK) {
             Object[] chunk = userIds.subList(from, Math.min(from + REFLECT_CHUNK, userIds.size()))
                     .stream().map(String::valueOf).toArray();
-            redisTemplate.execute(REFLECT_ISSUED_SCRIPT, keys, chunk);
+            Long added = redisTemplate.execute(REFLECT_ISSUED_SCRIPT, keys, chunk);
+            if (added != null && added == -2L) {
+                return false;
+            }
         }
+        return true;
     }
 
     /** 발급자 SET 크기(SCARD). 보정 배치의 대조식에 쓴다 */
