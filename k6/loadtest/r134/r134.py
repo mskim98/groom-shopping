@@ -26,7 +26,7 @@ ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, os.path.join(ROOT, 'k6', 'loadtest'))
 GRAFANA = 'http://localhost:3030'
 PROM = 'http://localhost:9090'
-BACKENDS = ['r119-measure-backend1-1', 'r119-measure-backend2-1']
+BACKENDS = [f'r119-measure-backend{i}-1' for i in range(1, int(os.environ.get('R134_SERVERS', '2')) + 1)]
 DB = os.environ.get('R134_DB', 'shop_seed_1m')
 
 # 이름 -> SQL(값 한 칸, 또는 label|값 여러 줄)
@@ -108,7 +108,7 @@ def log_loop(counts):
 
 def cpu_loop(state):
     """컨테이너 CPU(%, 100 = 코어 1개)를 docker stats 로 읽어 둔다 - 캐시 비교 캡처(G9)용"""
-    names = {'db': 'db', 'r119-measure-backend1-1': 'backend1', 'r119-measure-backend2-1': 'backend2', 'redis': 'redis', 'r134-k6': 'k6'}
+    names = {'db': 'db', 'redis': 'redis', 'r134-k6': 'k6', **{f'r119-measure-backend{i}-1': f'backend{i}' for i in range(1, 11)}}
     while True:
         r = subprocess.run(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.CPUPerc}}'], capture_output=True, text=True)
         rows = [line.split() for line in r.stdout.splitlines()]

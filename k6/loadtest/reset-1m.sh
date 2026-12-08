@@ -20,6 +20,12 @@ cd "$(dirname "$0")/../.."
 SERVERS=2 . k6/loadtest/env.sh
 TEMPLATE=shop_seed_1m_template
 WORK=shop_seed_1m
+# 측정 대수(2 · 10)와 상관없이 떠 있는 백엔드를 모두 멈춘다
+stop_all_backends() {
+  local names
+  names=$(docker ps --format '{{.Names}}' | grep -E '^r119-measure-backend[0-9]+-1$' || true)
+  [ -z "$names" ] || docker stop $names > /dev/null
+}
 
 case "${1:-reset}" in
   build)
@@ -34,7 +40,7 @@ case "${1:-reset}" in
     psql_db postgres -c "ALTER DATABASE $TEMPLATE IS_TEMPLATE true"
     ;;
   reset)
-    docker stop r119-measure-backend1-1 r119-measure-backend2-1 > /dev/null 2>&1 || true
+    stop_all_backends
     # 지표 수집기 같은 짧은 연결이 끊은 직후 다시 붙으면 DROP 이 실패한다 - 몇 번 다시 시도한다
     for attempt in 1 2 3 4 5; do
       SEED_TEMPLATE_DB="$TEMPLATE" bash db/seed/reset.sh "$WORK" && break
@@ -63,7 +69,7 @@ case "${1:-reset}" in
     exit 0
     ;;
   reset-before7f)
-    docker stop r119-measure-backend1-1 r119-measure-backend2-1 > /dev/null 2>&1 || true
+    stop_all_backends
     for attempt in 1 2 3 4 5; do
       psql_db postgres -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'shop_before7f'" > /dev/null
       psql_db postgres -c "DROP DATABASE IF EXISTS shop_before7f" && psql_db postgres -c "CREATE DATABASE shop_before7f TEMPLATE shop_before7f_1m_template" && break

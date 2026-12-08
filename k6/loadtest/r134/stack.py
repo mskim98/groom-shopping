@@ -1,6 +1,7 @@
 # 조건 전환과 지표 표본 - 묶음별 실행기(g*.py)가 쓴다
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -11,7 +12,9 @@ ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 OUT = os.path.join(HERE, 'out')
 ENV = dict(os.environ, SERVERS='2', EXTRA_COMPOSE=os.path.join(HERE, 'compose.yml'))
 ENV.setdefault('COUPON_ISSUE_STRATEGY', 'kafka')
-B = ['r119-measure-backend1-1', 'r119-measure-backend2-1']
+N = int(os.environ.get('R134_SERVERS', '2'))  # 백엔드 대수 - 3대 이상이면 servers.py 의 덧씌우기를 얹는다(Ruling R134-38)
+NAMES = [f'backend{i}' for i in range(1, N + 1)]
+B = [f'r119-measure-{n}-1' for n in NAMES]
 
 
 def sh(cmd, check=True, **env):
@@ -43,7 +46,7 @@ def healthy(b):
     return '"UP"' in sh(f'docker exec nginx curl -fsS -m 3 http://{b}:8080/api/actuator/health', check=False)
 
 
-def wait_healthy(names=('backend1', 'backend2'), limit=300):
+def wait_healthy(names=tuple(NAMES), limit=300):
     end = time.time() + limit
     for n in names:
         while not healthy(n):
@@ -53,14 +56,21 @@ def wait_healthy(names=('backend1', 'backend2'), limit=300):
 
 
 def backends(image='groom-backend', env_lines=(), tag='cond', **env):
-    """백엔드 2대를 이 이미지 · 설정으로 다시 만든다 - nginx 는 새 IP 를 받도록 다시 띄운다"""
+    """백엔드 N대를 이 이미지 · 설정으로 다시 만든다 - 대수를 바꿔도 남지 않게 모두 멈추고, nginx 도 이 대수의 설정으로 다시 만든다"""
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, f'env-{tag}.env')
     open(path, 'w').write(''.join(line + '\n' for line in env_lines))
-    sh('. k6/loadtest/env.sh && $DC up -d --no-deps --force-recreate backend1 backend2', BACKEND_IMAGE=image, R134_ENV_FILE=path, **env)
+    stop_all_backends()
+    extra = ''
+    if N > 2:
+        import servers  # servers.py 가 이 모듈을 import 하므로 여기서
+        extra = f' -f {servers.generate(N, path, image)}'
+    dc = f'. k6/loadtest/env.sh && $DC{extra} up -d --no-deps --force-recreate '
+    sh(dc + ' '.join(NAMES), BACKEND_IMAGE=image, R134_ENV_FILE=path, **env)
     time.sleep(3)
-    sh('docker restart nginx')
+    sh(dc + 'nginx', BACKEND_IMAGE=image, R134_ENV_FILE=path, **env)
     wait_healthy()
+    stack_facts()
     want = sh(f"docker image inspect -f '{{{{.Id}}}}' {image}").strip()
     for c in B:
         got = sh(f"docker inspect -f '{{{{.Image}}}}' {c}").strip()
@@ -68,10 +78,37 @@ def backends(image='groom-backend', env_lines=(), tag='cond', **env):
     return want[:19]
 
 
+def running_backends():
+    return sorted(n for n in sh("docker ps --format '{{.Names}}'").split() if re.fullmatch(r'r119-measure-backend\d+-1', n))
+
+
+def stop_all_backends():
+    names = running_backends()
+    if names:
+        sh('docker stop ' + ' '.join(names))
+
+
+def stack_facts():
+    """실제로 떠 있는 구성 - 대수 · 서버별 JVM 옵션과 풀 크기 · nginx upstream 수 · Docker 메모리. 기대와 다르면 중단"""
+    assert running_backends() == sorted(B), f'떠 있는 백엔드 {running_backends()} != {B}'
+    per = set()
+    for c in B:
+        env = dict(line.split('=', 1) for line in json.loads(sh(f"docker inspect -f '{{{{json .Config.Env}}}}' {c}")))
+        per.add((env.get('JAVA_TOOL_OPTIONS'), env.get('SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE')))
+    assert len(per) == 1, f'서버마다 설정이 다름: {per}'
+    java, pool = per.pop()
+    upstream = int(sh("docker exec nginx grep -cE 'server backend[0-9]+:8080' /etc/nginx/nginx.conf"))
+    assert upstream == N, f'nginx upstream {upstream} != {N}'
+    assert N <= 2 or (java == '-Xmx512m' and pool == '10'), (java, pool)
+    assert N > 2 or java == '-Xmx1536m', java
+    return {'servers': N, 'java_tool_options': java, 'hikari_max_env': pool, 'nginx_upstreams': upstream,
+            'mem_total': int(sh("docker info --format '{{.MemTotal}}'"))}
+
+
 def scrape(pattern):
-    """두 백엔드의 /actuator/prometheus 에서 pattern 으로 시작하는 줄의 합(라벨별 합산 없이 이름+라벨 -> 값)"""
+    """모든 백엔드의 /actuator/prometheus 에서 pattern 으로 시작하는 줄의 합(라벨별 합산 없이 이름+라벨 -> 값)"""
     out = {}
-    for b in ('backend1', 'backend2'):
+    for b in NAMES:
         text = sh(f'docker exec nginx curl -fsS -m 10 http://{b}:8080/api/actuator/prometheus', check=False)
         for line in text.splitlines():
             if line.startswith(pattern):

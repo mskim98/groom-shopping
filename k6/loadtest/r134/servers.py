@@ -14,7 +14,8 @@ from stack import *
 def generate(n, env_file, image):
     base = json.loads(sh('. k6/loadtest/env.sh && $DC config --format json backend1', BACKEND_IMAGE=image, R134_ENV_FILE=env_file))['services']['backend1']
     base.pop('depends_on', None)
-    base.pop('volumes', None)
+    # 이름 있는 스트림 볼륨만 뺀다 - JWT 키 같은 바인드 마운트는 서버마다 필요
+    base['volumes'] = [v for v in base.get('volumes', []) if v['type'] == 'bind']
     base['environment'].update({'JAVA_TOOL_OPTIONS': '-Xmx512m', 'SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE': '10'})
     conf = open(os.path.join(ROOT, 'nginx/nginx.loadtest.conf')).read()
     servers = ''.join(f'    server backend{i}:8080;\n' for i in range(1, n + 1))
@@ -26,7 +27,7 @@ def generate(n, env_file, image):
     services['nginx'] = {'volumes': [f'{nginx_conf}:/etc/nginx/nginx.conf:ro']}
     path = os.path.join(OUT, f'compose.n{n}.yml')
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
-        # backend1 · 2 의 볼륨 목록은 합칠 때 남는다 - 그대로 둔다
+        # backend1 · 2 의 이름 있는 볼륨은 합칠 때 남는다 - 그대로 둔다
         json.dump({'services': services}, f)
     return path
 

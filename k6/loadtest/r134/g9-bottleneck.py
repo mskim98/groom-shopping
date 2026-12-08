@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""요청이 어디서 기다리는지(Ruling R134-36) - 사용: g9-bottleneck.py   out/g9b.jsonl 의 clean · q30 회차(4,000/s)마다
+"""요청이 어디서 기다리는지(Ruling R134-36) - 사용: g9-bottleneck.py   out/g9b.jsonl 의 용량 단계 · 소음 비교를 뺀 회차(4,000/s)마다
 부하 구간(시작 +15초 ~ 끝 -3초, CPU 평균과 같은 구간)의 서버별 연결 풀 · 요청 처리 시간(Prometheus, 2초 간격)과 DB 세션 대기(out/g9b/pgwait.tsv, 1초 간격)를 모아
 out/g9b-wait.jsonl 에 쓴다. 대기 표본이 구간을 90% 이상 덮지 못하면 db 는 None"""
 import collections
@@ -60,7 +60,7 @@ def db_waits(start_ms, end_ms):
 out = open(f'{OUT}/g9b-wait.jsonl', 'w')
 for line in open(f'{OUT}/g9b.jsonl'):
     r = json.loads(line)
-    if r.get('set') not in ('clean', 'q30', 'rev') or r.get('rate') != 4000:
+    if r.get('set') in (None, 'cap', 'cmp') or r.get('rate') != 4000:
         continue
     a_ms, b_ms = r['start_ms'] + 15_000, r['end_ms'] - 3_000
     a, b = a_ms / 1000, b_ms / 1000

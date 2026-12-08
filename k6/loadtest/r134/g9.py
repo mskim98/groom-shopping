@@ -34,12 +34,12 @@ else:
 args += [f'RATE={RATE}', 'MAX_VUS=1000']
 SET = os.environ.get('G9_SET', '')
 suffix = ('' if RATE == '2000' else f'-{RATE}') + (f'-{SET}' if SET else '')
-NAMES = ['l1_hit', 'l1_miss', 'l2_hit', 'l2_miss']
+COUNTERS = ['l1_hit', 'l1_miss', 'l2_hit', 'l2_miss']
 
 
 def snap():
     m = scrape('product_detail_cache_')
-    s = {n: total(m, f'product_detail_cache_{n}_total') for n in NAMES}
+    s = {n: total(m, f'product_detail_cache_{n}_total') for n in COUNTERS}
     s['redis_cmds'] = int([l for l in redis('info stats').splitlines() if l.startswith('total_commands_processed')][0].split(':')[1])
     stats = dict(l.split(':', 1) for l in redis('info commandstats').split() if l.startswith('cmdstat_'))
     s['redis_get'] = int(stats.get('cmdstat_get', 'calls=0,').split('calls=')[1].split(',')[0])
@@ -118,7 +118,7 @@ class CpuSampler(threading.Thread):
     def mean(self, start_ms, end_ms):
         self.done = True
         out = {}
-        for short, name in (('db', 'db'), ('redis', 'redis'), ('k6', 'r134-k6'), ('backend1', B[0]), ('backend2', B[1])):
+        for short, name in [('db', 'db'), ('redis', 'redis'), ('k6', 'r134-k6')] + list(zip(NAMES, B)):
             v = [p for at, n, p in self.samples if n == name and start_ms + 15_000 <= at <= end_ms - 3_000]
             if v:
                 out[short] = {'avg': round(sum(v) / len(v), 1), 'max': max(v), 'n': len(v)}
@@ -154,7 +154,7 @@ for i in range(first, first + runs):
            'rps': round(c['achieved_rps'], 1), 'p95_ms': round(c['p95_ms'], 2), 'p99_ms': round(c['p99_ms'], 2), 'bad': c['bad'],
            'dropped': c['dropped_iterations'], 'requests_total': run['k6']['metrics']['http_reqs']['count'], **d,
            'set': SET, 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'cpu': cpu.mean(run['start_ms'], run['end_ms']),
-           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise')}
+           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise'), **stack_facts()}
     save(BUNDLE, row)
     annotate('G9', run['start_ms'], run['end_ms'], f'{label} {i}회')
     print(json.dumps(row), flush=True)
