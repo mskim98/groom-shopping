@@ -27,7 +27,8 @@ scrape_configs:
     metrics_path: '/api/actuator/prometheus'
     scrape_interval: 2s
     static_configs:
-      - targets: [ 'backend1:8080', 'backend2:8080' ]
+      # backend3..10 은 10대 측정(R134-38) 때만 뜬다 - 없으면 down 으로만 보인다
+      - targets: [ 'backend1:8080', 'backend2:8080', 'backend3:8080', 'backend4:8080', 'backend5:8080', 'backend6:8080', 'backend7:8080', 'backend8:8080', 'backend9:8080', 'backend10:8080' ]
   - job_name: 'measure-exporters'
     scrape_interval: 2s
     static_configs:

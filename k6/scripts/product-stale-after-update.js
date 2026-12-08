@@ -7,6 +7,7 @@ import {SharedArray} from 'k6/data';
  * 갱신 뒤 다른 서버의 옛 값 - 서버 1 에서 상품 이름을 바꾸고 서버 2 를 20ms 간격으로 읽어 옛 이름이 온 횟수와 마지막으로 온 시각(갱신 응답 뒤 ms)을 센다
  * 갱신 전에도 같은 간격으로 읽어 서버 2 의 L1 이 자기 주기대로 도는 상태에서 아무 시점에 바꾼다
  * 환경 변수: PRODUCT_IDS_FILE(필수) · UPDATES(30) · WRITE_BASE · READ_BASE · TTL_MS(갱신 전 읽기 시간의 기준, 1000) · POLL_MS(갱신 뒤 읽는 시간, 기본 TTL 의 두 배·최소 1.5초) · SUMMARY_FILE
+ * MODE=stock 이면 이름 대신 재고를 1 늘리고(PATCH …/stock/increase - 엔티티 저장 경로) 서버 2 가 갱신 응답의 재고와 다른 값을 준 횟수를 센다. 플래시 상품(409)은 건너뛴다
  * LOAD_RATE > 0 이면 갱신과 함께 초당 LOAD_RATE 건의 조회(BASE_URL, 같은 목록에서 Zipf s=1.0)를 LOAD_S 초 동안 보낸다. 갱신 대상은 목록 앞에서부터라 가장 많이 읽히는 상품이다
  */
 const WRITE = __ENV.WRITE_BASE || 'http://backend1:8080/api/v1';
@@ -14,6 +15,7 @@ const READ = __ENV.READ_BASE || 'http://backend2:8080/api/v1';
 const UPDATES = parseInt(__ENV.UPDATES || '30', 10);
 const TTL_MS = parseInt(__ENV.TTL_MS || '1000', 10);
 const SUMMARY_FILE = __ENV.SUMMARY_FILE || 'stale-summary.json';
+const STOCK = __ENV.MODE === 'stock';
 const POLL_MS = parseInt(__ENV.POLL_MS || String(Math.max(1500, TTL_MS * 2)), 10);
 const LOAD_RATE = parseInt(__ENV.LOAD_RATE || '0', 10);
 const LOAD_S = parseInt(__ENV.LOAD_S || '400', 10);
@@ -58,7 +60,7 @@ export function setup() {
 function read(id) {
     const r = http.get(READ + '/product/' + id, {tags: {name: 'stale_read'}});
     if (r.status !== 200) throw new Error('read ' + r.status);
-    return r.json('name');
+    return r.json(STOCK ? 'stock' : 'name');
 }
 
 export default function (data) {
@@ -69,15 +71,18 @@ export default function (data) {
         sleep(0.02);
     }
     const name = 'stale-' + data.stamp + '-' + __ITER;
-    const res = http.patch(WRITE + '/product/' + id, JSON.stringify({name}),
-        {headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + data.token}, tags: {name: 'update'}});
+    const auth = {headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + data.token}, tags: {name: 'update'}};
+    const res = STOCK ? http.patch(WRITE + '/product/' + id + '/stock/increase?amount=1', null, auth)
+        : http.patch(WRITE + '/product/' + id, JSON.stringify({name}), auth);
+    if (STOCK && res.status === 409) return;
     if (res.status !== 200) throw new Error('update ' + res.status + ' ' + res.body);
+    const expected = STOCK ? res.json('stock') : name;
     const done = Date.now();
     let last = 0;
     updated.add(1);
     while (Date.now() - done < POLL_MS) {
         const sent = Date.now() - done;
-        const old = read(id) !== name;
+        const old = read(id) !== expected;
         if (sent < 1000) {
             polls.add(1);
             stale.add(old ? 1 : 0);

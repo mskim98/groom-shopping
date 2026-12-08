@@ -46,6 +46,8 @@ def snap():
     s['db_calls'] = int(psql("SELECT coalesce(sum(calls),0) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query ILIKE '%product%'"))
     # 그중 수량 조회(재고 · 재고 모드)만 - 나머지가 본문 조회
     s['db_qty_calls'] = int(psql("SELECT coalesce(sum(calls),0) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query ILIKE 'SELECT stock, stock_mode FROM product%'"))
+    # DB 버퍼(Ruling R134-37) - 이 DB 의 shared_buffers 적중 블록 · 밖에서 읽은 블록 · 임시 파일 수
+    s['blks_hit'], s['blks_read'], s['temp_files'] = map(int, psql("SELECT blks_hit, blks_read, temp_files FROM pg_stat_database WHERE datname=current_database()").split('|'))
     return s
 
 
@@ -80,18 +82,34 @@ def l1_entries(start_ms, end_ms):
             for r in result}
 
 
+def outside_load():
+    """바깥 부하(Ruling R134-32 뒤 조율자 지시) - 다른 세션의 grep -lIF · retire-clean 이 보이면 그 명령, 없으면 빈 목록. 이어서 CPU 30% 이상인 Docker 밖 프로세스"""
+    named, busy = [], []
+    for line in subprocess.run(['ps', '-Ao', 'pcpu=,command='], capture_output=True, text=True).stdout.splitlines():
+        pct, cmd = line.strip().split(None, 1)
+        if cmd.startswith('grep -lIF') or 'retire-clean' in cmd:
+            named.append(cmd[:60])
+        elif float(pct) >= 30 and 'Virtualization' not in cmd and 'com.docker.backend' not in cmd:
+            busy.append((cmd.split(' -')[0].rsplit('/', 1)[-1][:40], float(pct)))
+    return named, busy
+
+
 class CpuSampler(threading.Thread):
     """실행 동안 컨테이너 CPU(%, 100 = 코어 1개)를 docker stats 로 뜬다. mean(start_ms, end_ms) 은 램프 10초를 뺀 구간의 평균과 최댓값"""
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.samples, self.done = [], False
+        self.samples, self.done, self.outside, self.host_busy = [], False, set(), {}
         self.start()
 
     def run(self):
         while not self.done:
             r = subprocess.run(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.CPUPerc}}'], capture_output=True, text=True)
             at = now_ms()
+            named, busy = outside_load()
+            self.outside.update(named)
+            for name, pct in busy:
+                self.host_busy[name] = max(pct, self.host_busy.get(name, 0))
             for line in r.stdout.splitlines():
                 name, pct = line.split()
                 self.samples.append((at, name, float(pct.rstrip('%'))))
@@ -107,9 +125,16 @@ class CpuSampler(threading.Thread):
         return out
 
 
-for i in range(1, runs + 1):
+first = int(os.environ.get('G9_FIRST', '1'))  # 회차 번호의 시작 - 조건을 번갈아 돌릴 때
+for i in range(first, first + runs):
     # 회차마다 같은 출발점(R134-12) - 앞 회차가 채운 Redis L2 · JVM 이 다음 회차에 남지 않게
+    if outside_load()[0]:
+        sys.exit(f'바깥 부하가 있어 시작하지 않음: {outside_load()[0]}')
     reset_db()
+    if os.environ.get('G9_COLD'):
+        # 템플릿 복사가 데운 것까지 비운다 - DB 재시작(shared_buffers) 뒤 Docker VM 의 페이지 캐시 버리기. 순서를 바꾸면 복사가 다시 데운다
+        sh("docker restart db && until docker exec db pg_isready -U dev -q; do sleep 1; done")
+        sh("docker run --rm --privileged --pid=host alpine sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'")
     img = backends(image, env, tag=label, COUPON_ISSUE_STRATEGY='stream')
     redis('flushall')
     empty = used_memory()
@@ -118,7 +143,8 @@ for i in range(1, runs + 1):
     before = {}
     cpu = CpuSampler()
     run = run_k6(label, 'k6/scripts/product-detail-final.js', f'{OUT}/{BUNDLE}/{label}{suffix}-{i}', args + ['HOLD_S=60', 'RAMP_S=5'],
-                 before_attempt=lambda: before.update(snap()))
+                 before_attempt=lambda: before.update(snap()),
+                 accept_noise=bool(os.environ.get('G9_ACCEPT_NOISE')))  # Ruling R134-41: 조용한 구간이 없을 때만, 표에 소음 표시
     after = snap()
     mem = cache_memory()
     d = {k: after[k] - before[k] for k in before}
@@ -127,7 +153,10 @@ for i in range(1, runs + 1):
            'start_utc': run['start_utc'], 'end_utc': run['end_utc'],
            'rps': round(c['achieved_rps'], 1), 'p95_ms': round(c['p95_ms'], 2), 'p99_ms': round(c['p99_ms'], 2), 'bad': c['bad'],
            'dropped': c['dropped_iterations'], 'requests_total': run['k6']['metrics']['http_reqs']['count'], **d,
-           'set': SET, 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'cpu': cpu.mean(run['start_ms'], run['end_ms'])}
+           'set': SET, 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'cpu': cpu.mean(run['start_ms'], run['end_ms']),
+           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise')}
     save(BUNDLE, row)
     annotate('G9', run['start_ms'], run['end_ms'], f'{label} {i}회')
     print(json.dumps(row), flush=True)
+    if row['outside_load']:
+        sys.exit(f'바깥 부하가 실행 중에 나타남 - 이 회차는 세지 않음: {label} {i}')
