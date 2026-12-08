@@ -11,12 +11,11 @@ def during(conds, expr):
 def hit(level):
     h = f'sum(rate(product_detail_cache_{level}_hit_total[10s]))'
     m = f'sum(rate(product_detail_cache_{level}_miss_total[10s]))'
-    return during('l1-l2-q30', f'100 * {h} / ({h} + {m})')
+    return during('l1-l2', f'100 * {h} / ({h} + {m})')
 
 
 # G9 비교 조건 (k6 cond 태그, 범례)
-G9_CONDS = (('before', '캐시 없음'), ('l1-only', 'L1 만 · 수량 1초'), ('l1-l2', 'L1+L2 · 수량 1초'),
-            ('l1-only-q30', 'L1 만 · 수량 30초'), ('l1-l2-q30', 'L1+L2 · 수량 30초'))
+G9_CONDS = (('before', '캐시 없음'), ('l1-only', 'L1 만'), ('l1-l2', 'L1+L2'))
 
 # (구간 표시 태그, 그 표시를 그릴 패널)
 ANNOTATIONS = [('G1', [11]), ('G1F', [12, 13]), ('G2', [21, 22]), ('G3', [31]), ('G4', [41]), ('G5-circuit', [51, 53]), ('G5-bulkhead', [52]),

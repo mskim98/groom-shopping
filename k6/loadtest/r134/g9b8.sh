@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# G9 서버 8대 측정(Ruling R134-47 · 48) - 캐시 없음(c649fde) warm · cold, 수정 코드의 L1 만 · L1+L2 각 2회, 4,000/s 합계
+# set = n8(cold 만 n8cold). 시간에 따른 변화가 한 조건에 몰리지 않게 두 번째 회차는 역순. 호스트가 조용해질 때까지 기다렸다 시작하고, 버려진 회차는 준비부터 다시
+set -e
+cd "$(dirname "$0")"
+export R134_SERVERS=8
+L2OFF=PRODUCT_CACHE_L2_ENABLED=false
+quiet() {
+  # Zoom 이 10% 를 넘게 쓰면(통화 중으로 봄) 부하를 시작하지 않는다
+  until ! ps -Ao command= | grep -qE '^grep -lIF|[r]etire-clean' && ! ps -Ao pcpu=,command= | awk '$1 > 10 && /[z]oom\.us/ {found=1} END {exit !found}' && python3 -c "import sys, r134; b = r134.host_busy('out/quiet-top.txt'); print('소음', b) if b else None; sys.exit(1 if b else 0)"; do sleep 30; done
+}
+run() { # set label image 회차 cold env
+  for attempt in 1 2 3 4 5 6; do
+    quiet
+    echo "== 8대 $1 $2 $4 $(date -u +%H:%M:%SZ)"
+    code=0
+    R134_TRIES=1 G9_RATE=4000 G9_SET="$1" G9_FIRST="$4" G9_COLD="$5" G9_ENV="$6" python3 -u g9.py "$2" "$3" - 1 || code=$?
+    [ $code = 0 ] && return 0
+    [ $code != 5 ] || { echo "스왑 증가로 중단: $1 $2 $4"; exit 5; }
+    echo "버려진 회차(exit $code) - 다시: $1 $2 $4"
+  done
+  exit 1
+}
+none() { run "$1" before groom-backend:before-c649fde "$2" "$3" ""; }
+l1() { run n8 l1-only groom-backend:after-fix "$1" "" "$L2OFF"; }
+l12() { run n8 l1-l2 groom-backend:after-fix "$1" "" ""; }
+none n8 1 ""; none n8cold 1 1; l1 1; l12 1
+l12 2; l1 2; none n8cold 2 1; none n8 2 ""
+echo ALLDONE

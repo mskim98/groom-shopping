@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 부하 중 옛 값(서버 8대, 수정 코드) - 먼저 실패해야 하는 대조(무효화 알림이 없는 after 이미지, L1 30초), 이어서 재고와 이름. 건수만 쓰는 실행이라 호스트 소음 회차도 받아 표시한다
+set -e
+cd "$(dirname "$0")"
+export R134_SERVERS=8
+echo "== control $(date -u +%H:%M:%SZ)"; STALE_MODE=stock STALE_ENV=PRODUCT_CACHE_L1_TTL_MS=30000 python3 -u g9-stale-load.py groom-backend:after 3 200 40
+echo "== stock $(date -u +%H:%M:%SZ)"; STALE_MODE=stock python3 -u g9-stale-load.py groom-backend:after-fix 100 4000 400
+echo "== name $(date -u +%H:%M:%SZ)"; STALE_MODE=name python3 -u g9-stale-load.py groom-backend:after-fix 100 4000 400
+echo ALLDONE
