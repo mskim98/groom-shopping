@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # G9 서버 N대(R134_SERVERS, 기본 4) 측정(Ruling R134-47 · 48) - 캐시 없음(c649fde) warm · cold, 수정 코드의 L1 만 · L1+L2 각 2회, 4,000/s 합계
 # set = n<N>(cold 만 n<N>cold). 시간에 따른 변화가 한 조건에 몰리지 않게 두 번째 회차는 역순. 호스트가 조용해질 때까지 기다렸다 시작하고, 버려진 회차는 준비부터 다시
+# 시작 전에 백그라운드로 띄운다: python3 r134.py exporter · python3 g9-pgwait.py (캡처와 대기 이벤트 표본)
 set -e
 cd "$(dirname "$0")"
 export R134_SERVERS="${R134_SERVERS:-4}"
