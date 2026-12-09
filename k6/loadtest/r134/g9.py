@@ -33,6 +33,7 @@ else:
     args = ['PRODUCT_IDS_FILE=/k6/loadtest/r134/out/ids-1m.txt', 'DIST=zipf']
 args += [f'RATE={RATE}', 'MAX_VUS=1000']
 SET = os.environ.get('G9_SET', '')
+WARM_S = os.environ.get('G9_WARM_S', '20')  # 예열 초(R134-63: 정상 상태 집합은 300)
 suffix = ('' if RATE == '2000' else f'-{RATE}') + (f'-{SET}' if SET else '')
 COUNTERS = ['l1_hit', 'l1_miss', 'l2_hit', 'l2_miss']
 
@@ -142,6 +143,20 @@ class CpuSampler(threading.Thread):
         return out
 
 
+def heap_probe():
+    """R134-75: 첫 서버에서 GC.run 뒤 살아 있는 힙(GC.heap_info 의 used)과 클래스별 객체(jmap -histo:live) - L1 크기별 힙 비용은 크기 사이의 차로 읽는다"""
+    uid = sh(f"docker exec {B[0]} sh -c 'echo $(id -u):$(id -g)'").strip()
+    out = sh(f"docker run --rm --pid=container:{B[0]} --cap-add SYS_PTRACE --user {uid} eclipse-temurin:25-jdk sh -c 'jcmd 1 GC.run > /dev/null; jcmd 1 GC.heap_info; jmap -histo:live 1'", check=False)
+    used = re.search(r'garbage-first heap\s+total \d+K, used (\d+)K', out)
+    classes = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].endswith(':') and parts[0][:-1].isdigit() and any(w in parts[3] for w in ('caffeine', 'ProductBody', 'ProductDetailCache', 'java.util.UUID', 'java.lang.String', '[B')):
+            classes[parts[3]] = {'instances': int(parts[1]), 'bytes': int(parts[2])}
+    total = re.search(r'^Total\s+(\d+)\s+(\d+)', out, re.M)
+    return {'server': B[0], 'heap_used_after_gc_kb': int(used.group(1)) if used else None, 'histo_total_bytes': int(total.group(2)) if total else None, 'classes': classes}
+
+
 first = int(os.environ.get('G9_FIRST', '1'))  # 회차 번호의 시작 - 조건을 번갈아 돌릴 때
 for i in range(first, first + runs):
     # 회차마다 같은 출발점(R134-12) - 앞 회차가 채운 Redis L2 · JVM 이 다음 회차에 남지 않게
@@ -152,10 +167,12 @@ for i in range(first, first + runs):
         # 템플릿 복사가 데운 것까지 비운다 - DB 재시작(shared_buffers) 뒤 Docker VM 의 페이지 캐시 버리기. 순서를 바꾸면 복사가 다시 데운다
         sh("docker restart db && until docker exec db pg_isready -U dev -q; do sleep 1; done")
         sh("docker run --rm --privileged --pid=host alpine sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'")
+        if NETEM_MS > 0:
+            netem()  # db 컨테이너가 다시 떠 지연이 사라졌다
     img = backends(image, env, tag=label, COUPON_ISSUE_STRATEGY='stream')
     redis('flushall')
     empty = used_memory()
-    run_k6(label + '-warmup', 'k6/scripts/product-detail-final.js', f'{OUT}/{BUNDLE}/{label}{suffix}-{i}-warmup', args + ['HOLD_S=20', 'RAMP_S=5'])
+    run_k6(label + '-warmup', 'k6/scripts/product-detail-final.js', f'{OUT}/{BUNDLE}/{label}{suffix}-{i}-warmup', args + [f'HOLD_S={WARM_S}', 'RAMP_S=5'])
     time.sleep(8)
     before = {}
     cpu = CpuSampler()
@@ -163,6 +180,7 @@ for i in range(first, first + runs):
                  before_attempt=lambda: before.update(snap()),
                  accept_noise=bool(os.environ.get('G9_ACCEPT_NOISE')))  # Ruling R134-41: 조용한 구간이 없을 때만, 표에 소음 표시
     after = snap()
+    heap = heap_probe() if os.environ.get('G9_HEAP_PROBE') else None
     mem = cache_memory()
     d = {k: after[k] - before[k] for k in before}
     c = run['custom']
@@ -170,7 +188,7 @@ for i in range(first, first + runs):
            'start_utc': run['start_utc'], 'end_utc': run['end_utc'],
            'rps': round(c['achieved_rps'], 1), 'p95_ms': round(c['p95_ms'], 2), 'p99_ms': round(c['p99_ms'], 2), 'bad': c['bad'],
            'dropped': c['dropped_iterations'], 'requests_total': run['k6']['metrics']['http_reqs']['count'], **d,
-           'set': SET, 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'cpu': cpu.mean(run['start_ms'], run['end_ms']),
+           'set': SET, 'warm_s': int(WARM_S), 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'l1_heap': heap, 'cpu': cpu.mean(run['start_ms'], run['end_ms']),
            'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise'), 'vm': cpu.memory(), 'containers': sorted(sh("docker ps --format '{{.Names}}'").split()), **stack_facts()}
     # 컨테이너가 "실행 중" 이어도 멈춘 서버가 있을 수 있다 - 구간 안에서 지표 수집(2초 간격)이 실패한 횟수를 서버마다 남긴다
     q = urllib.parse.urlencode({'query': f'count_over_time((up{{job="measure-backend"}} == 0)[{max(1, (run["end_ms"] - run["start_ms"]) // 1000)}s:2s])', 'time': run['end_ms'] / 1000})

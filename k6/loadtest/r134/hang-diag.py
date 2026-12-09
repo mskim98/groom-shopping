@@ -27,7 +27,7 @@ def run(cmd, timeout=90):
 
 
 def jcmd(c, command, uid):
-    return run(f'docker run --rm --pid=container:{c} --cap-add SYS_PTRACE --user {uid} eclipse-temurin:21-jdk jcmd 1 {command}')
+    return run(f'docker run --rm --pid=container:{c} --cap-add SYS_PTRACE --user {uid} eclipse-temurin:25-jdk jcmd 1 {command}')
 
 
 def thread_cpu(c):
@@ -41,7 +41,7 @@ def helpers():
         h = 'r134-diag-' + c.split('-')[2]
         run(f'docker rm -f {h}')
         uid = run(f"docker exec {c} sh -c 'echo $(id -u):$(id -g)'").strip()
-        run(f'docker run -d --name {h} --pid=container:{c} --cap-add SYS_PTRACE --user {uid} eclipse-temurin:21-jdk sleep 3600')
+        run(f'docker run -d --name {h} --pid=container:{c} --cap-add SYS_PTRACE --user {uid} eclipse-temurin:25-jdk sleep 3600')
 
 
 def remove_helpers():
@@ -78,12 +78,17 @@ def capture(c, where):
     save_('stats.txt', run("docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}} pids={{.PIDs}}' " + ' '.join(B)))
     save_('tcp.txt', run(f"docker exec {c} sh -c 'cat /proc/1/net/tcp /proc/1/net/tcp6'"))
     save_('app.log', run(f'docker logs {c} 2>&1 | tail -4000'))
+    # -Djdk.tracePinnedThreads=full 로 띄운 경우: 고정(pinned)된 가상 스레드의 기록 수와 앞쪽 표본
+    save_('pinned.txt', 'onPinned count: ' + run(f'docker logs {c} 2>&1 | grep -c onPinned').strip() + '\n' + run(f'docker logs {c} 2>&1 | grep -m3 -B2 -A30 onPinned', 60))
+    # 8080 리슨 소켓의 받아들이기 대기열: /proc/net/tcp 의 st=0A 줄, rx_queue 가 현재 대기 수
+    tcp = run(f"docker exec {c} sh -c 'cat /proc/1/net/tcp /proc/1/net/tcp6'")
+    save_('listen8080.txt', '\n'.join(l for l in tcp.splitlines() if ':1F90 ' in l and l.split()[3:4] == ['0A']))
     log.close()
 
 
 for attempt in range(1, tries + 1):
     reset_db()
-    backends('groom-backend:after-fix', env, tag='hang', COUPON_ISSUE_STRATEGY='stream', **extra)
+    backends(os.environ.get('R134_AFTER_IMAGE', 'groom-backend:after-fix'), env, tag='hang', COUPON_ISSUE_STRATEGY='stream', **extra)
     print('threads.virtual =', run(f'docker exec {B[0]} printenv SPRING_THREADS_VIRTUAL_ENABLED').strip(), flush=True)
     redis('flushall')
     helpers()

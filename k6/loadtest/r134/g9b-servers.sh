@@ -5,7 +5,8 @@
 set -e
 cd "$(dirname "$0")"
 export R134_SERVERS="${R134_SERVERS:-4}"
-S="n$R134_SERVERS"
+S="${G9_SETNAME:-n$R134_SERVERS}"
+AFTER="${R134_AFTER_IMAGE:-groom-backend:after-fix}"
 L2OFF=PRODUCT_CACHE_L2_ENABLED=false
 # 측정에 쓰지 않는 컨테이너가 떠 있으면 부하를 시작하지 않는다(소유자 지시 2026-12-09)
 others() { docker ps --format '{{.Names}}' | grep -vE '^(db|redis|redis-token|kafka|nginx|wiremock|grafana|prometheus|renderer|r134-.*|r119-measure-backend[0-9]+-1)$'; }
@@ -26,9 +27,9 @@ run() { # set label image 회차 cold env
   done
   exit 1
 }
-none() { run "$1" before groom-backend:before-c649fde "$2" "$3" ""; }
-l1() { run "$S" l1-only groom-backend:after-fix "$1" "" "$L2OFF"; }
-l12() { run "$S" l1-l2 groom-backend:after-fix "$1" "" ""; }
+none() { run "$1" before "${R134_BEFORE_IMAGE:-groom-backend:before-c649fde}" "$2" "$3" ""; }
+l1() { run "$S" l1-only "$AFTER" "$1" "" "$L2OFF"; }
+l12() { run "$S" l1-l2 "$AFTER" "$1" "" ""; }
 none "$S" 1 ""; none "${S}cold" 1 1; l1 1; l12 1
 l12 2; l1 2; none "${S}cold" 2 1; none "$S" 2 ""
 echo ALLDONE

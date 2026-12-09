@@ -88,6 +88,30 @@ def stop_all_backends():
         sh('docker stop ' + ' '.join(names))
 
 
+NETEM_MS = float(os.environ.get('R134_NETEM_MS', '0'))
+NETEM_IMAGE = 'r134-netem'
+
+
+def _ms(v):
+    """tc 가 쓰고 찍는 표기: 1000us 단위로 떨어지면 ms, 아니면 us (0.7 -> 700us)"""
+    us = round(float(v) * 1000)
+    return f'{us // 1000}ms' if us % 1000 == 0 else f'{us}us'
+
+
+def netem(ms=None):
+    """db · redis 컨테이너가 내보내는 쪽에 지연을 더한다(R134-60) - 요청은 그대로, 응답이 ms 만큼 늦어 앱 쪽 왕복이 ms 늘어난다. 컨테이너가 다시 뜨면 사라지므로 그때마다 다시 건다"""
+    ms = NETEM_MS if ms is None else ms
+    if sh(f"docker image ls -q {NETEM_IMAGE}").strip() == '':
+        sh(f"printf 'FROM alpine\\nRUN apk add --no-cache iproute2-tc\\n' | docker build -q -t {NETEM_IMAGE} -")
+    for c in ('db', 'redis'):
+        cmd = f'tc qdisc replace dev eth0 root netem delay {_ms(ms)}' if ms > 0 else 'tc qdisc del dev eth0 root 2>/dev/null; true'
+        sh(f'docker run --rm --net=container:{c} --cap-add NET_ADMIN {NETEM_IMAGE} sh -c "{cmd}"')
+
+
+def netem_state():
+    return {c: sh(f'docker run --rm --net=container:{c} --cap-add NET_ADMIN {NETEM_IMAGE} tc qdisc show dev eth0').strip() for c in ('db', 'redis')}
+
+
 def stack_facts():
     """실제로 떠 있는 구성 - 대수 · 서버별 JVM 옵션과 풀 크기 · nginx upstream 수 · Docker 메모리. 기대와 다르면 중단"""
     assert running_backends() == sorted(B), f'떠 있는 백엔드 {running_backends()} != {B}'
@@ -99,9 +123,14 @@ def stack_facts():
     java, pool = per.pop()
     upstream = int(sh("docker exec nginx grep -cE 'server backend[0-9]+:8080' /etc/nginx/nginx.conf"))
     assert upstream == N, f'nginx upstream {upstream} != {N}'
-    assert N <= 2 or (java == '-Xmx512m' and pool == str(100 // N)), (java, pool)
+    assert N <= 2 or (java == os.environ.get('R134_XMX', '-Xmx1g') and pool == str(100 // N)), (java, pool)
     assert N > 2 or java == '-Xmx1536m', java
-    return {'servers': N, 'java_tool_options': java, 'hikari_max_env': pool, 'nginx_upstreams': upstream,
+    if NETEM_MS > 0:
+        netem()
+        state = netem_state()
+        assert all(f'delay {_ms(NETEM_MS)}' in v for v in state.values()), state
+    jre = {c: sh(f"docker exec {c} java -version 2>&1 | grep -E 'openjdk version|java version'", check=False).strip() for c in B}
+    return {'jre': jre, 'netem_ms': NETEM_MS, 'servers': N, 'java_tool_options': java, 'hikari_max_env': pool, 'nginx_upstreams': upstream,
             'mem_total': int(sh("docker info --format '{{.MemTotal}}'"))}
 
 

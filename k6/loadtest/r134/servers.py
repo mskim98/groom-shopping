@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """백엔드 N대(3..10) 덧씌우기 만들기(Ruling R134-38 · 39 · 44) - 사용: servers.py <N>   stack.py 가 R134_SERVERS=N 이면 부른다
 루트 compose 는 백엔드가 3대까지라, 합쳐진 backend1 정의(docker compose config)를 backend2..N 으로 복사해 out/compose.n<N>.yml 에 쓴다 - 값에 .env 의 비밀번호가 풀려 있으므로 out/ 밖에 두지 않는다
-복사본은 이름 있는 스트림 볼륨을 쓰지 않는다(상품 상세 부하는 Streams 상태를 쓰지 않음). 서버마다 -Xmx512m · Hikari 풀 100 // N(8대 = 12 · 총 96, Ruling R134-44. 2대 x 50 = 100 에 맞춤) · cpuset 은 backend1 과 같은 0-4
+복사본은 이름 있는 스트림 볼륨을 쓰지 않는다(상품 상세 부하는 Streams 상태를 쓰지 않음). 서버마다 -Xmx(R134_XMX, 기본 1g; 8대·6대 때는 512m, 4대는 R134-59 부터 1g) · Hikari 풀 100 // N(8대 = 12 · 총 96, Ruling R134-44. 2대 x 50 = 100 에 맞춤) · cpuset 은 backend1 과 같은 0-4
 nginx 는 N대 라운드 로빈 설정(out/nginx.n<N>.conf)을 같은 자리에 마운트한다"""
 import json
 import os
@@ -17,7 +17,7 @@ def generate(n, env_file, image, **env):
     base.pop('depends_on', None)
     # 이름 있는 스트림 볼륨만 뺀다 - JWT 키 같은 바인드 마운트는 서버마다 필요
     base['volumes'] = [v for v in base.get('volumes', []) if v['type'] == 'bind']
-    base['environment'].update({'JAVA_TOOL_OPTIONS': '-Xmx512m', 'SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE': str(100 // n)})
+    base['environment'].update({'JAVA_TOOL_OPTIONS': os.environ.get('R134_XMX', '-Xmx1g'), 'SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE': str(100 // n)})
     conf = open(os.path.join(ROOT, 'nginx/nginx.loadtest.conf')).read()
     servers = ''.join(f'    server backend{i}:8080;\n' for i in range(1, n + 1))
     conf, count = re.subn(r'(    server backend\d+:8080;\n)+', servers, conf)
