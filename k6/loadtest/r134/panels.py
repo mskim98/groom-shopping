@@ -19,7 +19,7 @@ G9_CONDS = (('before', '캐시 없음'), ('l1-only', 'L1 만'), ('l1-l2', 'L1+L2
 
 # (구간 표시 태그, 그 표시를 그릴 패널)
 ANNOTATIONS = [('G1', [11]), ('G1F', [12, 13]), ('G2', [21, 22]), ('G3', [31]), ('G4', [41]), ('G5-circuit', [51, 53]), ('G5-bulkhead', [52]),
-               ('G6', [61, 62]), ('G7', [71, 72]), ('G9', [91, 93, 94, 95, 96, 97, 98])]
+               ('G6', [61, 62]), ('G7', [71, 72]), ('G9', [91, 93, 94, 95, 96, 97, 98, 99])]
 
 
 _OFFSET = 'kafka_topic_partition_current_offset{topic="coupon-issue-requests"}'
@@ -82,18 +82,20 @@ PANELS = {
                (f'max(jvm_gc_live_data_size_bytes{{{S1}}})', 'GC 뒤 바닥값(old 영역)')]},
     92: {'title': '힙 덤프 retained 크기 상위 객체와 L1 캐시 (서버 1, 상품 50,040종 적재)', 'unit': 'bytes', 'type': 'bargauge',
          'q': [('sort_desc(r134_heap_retained_bytes)', '{{object}}')]},
-    93: {'title': 'L1 · L2 적중률 (%, 서버 2대 합, 본문 L1 30초 · L2 5분 · 수량 L1 30초, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 'percent', 'calcs': ['mean', 'min'],
+    93: {'title': 'L1 · L2 적중률 (%, 서버 4대 합, 본문 L1 30초 · L2 5분, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 'percent', 'calcs': ['mean', 'min'],
          'q': [(hit('l1'), 'L1 적중률'), (hit('l2'), 'L2 적중률(L1 부적중 중)')]},
-    94: {'title': '상품 상세 조회 p95 응답 시간 (캐시 없음 · L1 만 · L1+L2, 수량 L1 1초 · 30초, 초당 4,000건)', 'unit': 's', 'calcs': ['max', 'mean'],
+    94: {'title': '상품 상세 조회 p95 응답 시간 (캐시 없음 · L1 만 · L1+L2, 서버 4대, 초당 4,000건)', 'unit': 's', 'calcs': ['max', 'mean'],
          'q': [(f'max(max_over_time(k6_http_req_duration_p95{{cond="{c}"}}[4s]))', n) for c, n in G9_CONDS]},
-    95: {'title': 'Redis 처리 명령 수 (건/초, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 'ops', 'calcs': ['max', 'mean'],
+    95: {'title': 'Redis 처리 명령 수 (건/초, 서버 4대, 초당 4,000건, 상품 100만 · Zipf)', 'unit': 'ops', 'calcs': ['max', 'mean'],
          'q': [(during(c, 'sum(rate(redis_commands_processed_total[10s]))'), n) for c, n in G9_CONDS]},
     96: {'title': '앱 · DB CPU (%, 100 = 코어 1개, 초당 4,000건)', 'unit': 'percent', 'calcs': ['mean', 'max'],
          'q': [(during('|'.join(c for c, _ in G9_CONDS), f'sum(r134_container_cpu_percent{{label=~"{m}"}})'), n)
-               for m, n in (('backend.', '앱 (서버 2대 합)'), ('db', 'DB'))]},
-    97: {'title': 'DB 연결 획득 수 (건/초, 서버 2대 합, 초당 4,000건, 수량 L1 1초 → 30초)', 'unit': 'ops', 'calcs': ['mean', 'max'],
+               for m, n in (('backend.', '앱 (서버 4대 합)'), ('db', 'DB'))]},
+    97: {'title': 'DB 연결 획득 수 (건/초, 서버 4대 합, 초당 4,000건)', 'unit': 'ops', 'calcs': ['mean', 'max'],
          'q': [(during(c, 'sum(rate(hikaricp_connections_acquire_seconds_count{job="measure-backend"}[10s]))'), n) for c, n in G9_CONDS]},
-    98: {'title': '상품 상세 서버 처리 시간 평균 (서버 2대, 초당 4,000건)', 'unit': 's', 'calcs': ['mean', 'max'],
+    99: {'title': '몰림 — Redis 처리 명령 수 (건/초, 서버 4대, 초당 4,000건: 2분 Zipf → 2분 몰림(절반이 처음 보는 상품 5개) → 1분 Zipf)', 'unit': 'ops', 'calcs': ['max', 'mean'],
+         'q': [(during('redis-only|today|new-5000|new-5000-sf', 'sum(rate(redis_commands_processed_total[10s]))'), 'Redis 명령/초')]},
+    98: {'title': '상품 상세 서버 처리 시간 평균 (서버 4대, 초당 4,000건)', 'unit': 's', 'calcs': ['mean', 'max'],
          'q': [(during(c, 'sum(rate(http_server_requests_seconds_sum{uri="/v1/product/{id}"}[10s])) / sum(rate(http_server_requests_seconds_count{uri="/v1/product/{id}"}[10s]))'), n)
                for c, n in G9_CONDS]},
 }
