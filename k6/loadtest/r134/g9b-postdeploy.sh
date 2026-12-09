@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# G9 배포 직후(R134-49) - L1 만 · L1+L2 각 2회, 두 번째 회차는 역순. 호스트 소음 · 실패 회차는 처음부터 다시(최대 4번)
+set -e
+cd "$(dirname "$0")"
+export R134_SERVERS="${R134_SERVERS:?서버 대수}"
+run() {
+  for attempt in 1 2 3 4; do
+    until ! ps -Ao command= | grep -qE '^grep -lIF|[r]etire-clean' && python3 -c "import sys, r134; sys.exit(1 if r134.host_busy('out/quiet-top.txt') else 0)"; do sleep 30; done
+    echo "== postdeploy $1 $2 $(date -u +%H:%M:%SZ)"
+    python3 -u g9-postdeploy.py "$1" "$2" && return 0
+    echo "실패 회차 - 다시: $1 $2"
+  done
+  exit 1
+}
+run l1-only 1; run l1-l2 1; run l1-l2 2; run l1-only 2
+echo ALLDONE

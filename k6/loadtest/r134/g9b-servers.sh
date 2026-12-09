@@ -7,7 +7,10 @@ cd "$(dirname "$0")"
 export R134_SERVERS="${R134_SERVERS:-4}"
 S="n$R134_SERVERS"
 L2OFF=PRODUCT_CACHE_L2_ENABLED=false
+# 측정에 쓰지 않는 컨테이너가 떠 있으면 부하를 시작하지 않는다(소유자 지시 2026-12-09)
+others() { docker ps --format '{{.Names}}' | grep -vE '^(db|redis|redis-token|kafka|nginx|wiremock|grafana|prometheus|renderer|r134-.*|r119-measure-backend[0-9]+-1)$'; }
 quiet() {
+  while others; do echo "측정 밖 컨테이너가 떠 있어 기다림"; sleep 60; done
   # Zoom 이 10% 를 넘게 쓰면(통화 중으로 봄) 부하를 시작하지 않는다
   until ! ps -Ao command= | grep -qE '^grep -lIF|[r]etire-clean' && ! ps -Ao pcpu=,command= | awk '$1 > 10 && /[z]oom\.us/ {found=1} END {exit !found}' && python3 -c "import sys, r134; b = r134.host_busy('out/quiet-top.txt'); print('소음', b) if b else None; sys.exit(1 if b else 0)"; do sleep 30; done
 }

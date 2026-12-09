@@ -171,13 +171,19 @@ for i in range(first, first + runs):
            'rps': round(c['achieved_rps'], 1), 'p95_ms': round(c['p95_ms'], 2), 'p99_ms': round(c['p99_ms'], 2), 'bad': c['bad'],
            'dropped': c['dropped_iterations'], 'requests_total': run['k6']['metrics']['http_reqs']['count'], **d,
            'set': SET, 'env': env, 'redis_used_memory_empty': empty, **mem, 'l1_entries': l1_entries(run['start_ms'], run['end_ms']), 'cpu': cpu.mean(run['start_ms'], run['end_ms']),
-           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise'), 'vm': cpu.memory(), **stack_facts()}
+           'outside_load': sorted(cpu.outside), 'host_busy': cpu.host_busy, 'host_noise': run.get('host_noise'), 'vm': cpu.memory(), 'containers': sorted(sh("docker ps --format '{{.Names}}'").split()), **stack_facts()}
+    # 컨테이너가 "실행 중" 이어도 멈춘 서버가 있을 수 있다 - 구간 안에서 지표 수집(2초 간격)이 실패한 횟수를 서버마다 남긴다
+    q = urllib.parse.urlencode({'query': f'count_over_time((up{{job="measure-backend"}} == 0)[{max(1, (run["end_ms"] - run["start_ms"]) // 1000)}s:2s])', 'time': run['end_ms'] / 1000})
+    missed = json.load(urllib.request.urlopen('http://localhost:9090/api/v1/query?' + q, timeout=20))['data']['result']
+    row['scrape_missed'] = {m['metric']['instance'].split(':')[0]: int(m['value'][1]) for m in missed if m['metric']['instance'].split(':')[0] in NAMES}
     save(BUNDLE, row)
     annotate('G9', run['start_ms'], run['end_ms'], f'{label} {i}회')
     print(json.dumps(row), flush=True)
-    # 서버를 늘린 실행에서 스왑이 늘면 멈추고 묻는다(Ruling R134-43) - 종료 코드 5 는 실행 순서 스크립트가 다시 하지 않는다
-    if row['servers'] > 2 and (row['vm']['swapout_pages'] > 0 or row['vm']['swap_used_max_mb'] > row['vm']['swap_used_start_mb']):
-        print(f"스왑 증가 - 중단: {row['vm']}", file=sys.stderr)
+    # 메모리 · 스왑은 값으로만 남기고 중단 규칙이 아니다(Ruling R134-53). 돌릴 수 없는 경우(서버가 죽거나 OOM · 재시작)만 종료 코드 5 - 실행 순서 스크립트가 다시 하지 않는다
+    died = sh("docker inspect -f '{{.Name}} {{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}' " + ' '.join(B)).splitlines()
+    died = [line for line in died if line.split()[1:] != ['true', 'false', '0']]
+    if died:
+        print(f"서버가 죽음 - 중단: {died}", file=sys.stderr)
         sys.exit(5)
     if row['outside_load']:
         sys.exit(f'바깥 부하가 실행 중에 나타남 - 이 회차는 세지 않음: {label} {i}')
