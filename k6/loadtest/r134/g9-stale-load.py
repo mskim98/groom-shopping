@@ -11,8 +11,8 @@ image = a[0] if a else 'groom-backend:after-30s'
 updates, rate, load_s = (a[1:] + ['100', '4000', '400'][len(a[1:]):])[:3]
 MODE = os.environ.get('STALE_MODE', 'name')  # name = 상품 이름(본문), stock = 재고(수량)
 reset_db()
-# 대조 실행용 - STALE_ENV 에 "이름=값" 을 주면 백엔드 설정에 넣는다
-img = backends(image, [x for x in [os.environ.get('STALE_ENV')] if x], tag='stale-load', COUPON_ISSUE_STRATEGY='stream')
+# 대조 실행용 - STALE_ENV 에 "이름=값" 을(공백으로 여러 개) 주면 백엔드 설정에 넣는다
+img = backends(image, os.environ.get('STALE_ENV', '').split(), tag='stale-load', COUPON_ISSUE_STRATEGY='stream')
 redis('flushall')
 psql("UPDATE users SET password=(SELECT password FROM users WHERE email='seed_1@test.com') WHERE email='admin@test.com'")
 run = run_k6('stale-load', 'k6/scripts/product-stale-after-update.js', f'{OUT}/g9b/stale-load-{MODE}-{updates}-{rate}',

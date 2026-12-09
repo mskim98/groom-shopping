@@ -34,7 +34,7 @@ else:
     args = ['PRODUCT_IDS_FILE=/k6/loadtest/r134/out/ids-1m.txt', 'DIST=zipf']
 args += [f'RATE={RATE}', 'MAX_VUS=1000']
 SET = os.environ.get('G9_SET', '')
-WARM_S = os.environ.get('G9_WARM_S', '20')  # 예열 초(R134-63: 정상 상태 집합은 300)
+WARM_S = os.environ.get('G9_WARM_S', '300')  # 예열 초(R134-63: 정상 상태 집합은 300)
 suffix = ('' if RATE == '2000' else f'-{RATE}') + (f'-{SET}' if SET else '')
 COUNTERS = ['l1_hit', 'l1_miss', 'l2_hit', 'l2_miss', 'coalesced']
 
@@ -232,6 +232,9 @@ for i in range(first, first + runs):
     img = backends(image, env, tag=label, COUPON_ISSUE_STRATEGY='stream')
     redis('flushall')
     empty = used_memory()
+    # 예열(R134-75 고정 설정의 5분): 몰림 상품을 뺀 Zipf 만 보내는 같은 스크립트(SPIKE_S=0)라 몰림 상품은 예열 중에도 한 번도 읽히지 않는다
+    run_k6(label + '-warmup', 'k6/scripts/product-detail-spike.js', f'{OUT}/g9b/{label}-{SPIKE_SET}-{i}-warmup',
+           ['PRODUCT_IDS_FILE=/k6/loadtest/r134/out/ids-1m.txt', f'RATE={RATE}', 'MAX_VUS=1000', f'SPIKE_PRE_S={WARM_S}', 'SPIKE_S=0', 'SPIKE_POST_S=0', f'RAMP_S={RAMP}'])
     time.sleep(8)
     sampler = Sampler()
     cpu = CpuSampler()

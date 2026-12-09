@@ -15,7 +15,7 @@ import urllib.request
 from stack import *
 
 label, index = sys.argv[1], int(sys.argv[2])
-env = {'l1-only': ['PRODUCT_CACHE_L2_ENABLED=false'], 'l1-l2': []}[label]
+env = {'l1-only': ['PRODUCT_CACHE_L2_ENABLED=false'], 'l1-l2': []}[label] + os.environ.get('G9_ENV', '').split()  # R134-75: 새 설정(크기 · 합치기)은 G9_ENV 로
 IMAGE = os.environ.get('R134_AFTER_IMAGE', 'groom-backend:after-fix')
 COND = f'pd-{label}-{N}-{index}'
 args = ['PRODUCT_IDS_FILE=/k6/loadtest/r134/out/ids-1m.txt', 'DIST=zipf', 'RATE=4000', 'MAX_VUS=1000']
