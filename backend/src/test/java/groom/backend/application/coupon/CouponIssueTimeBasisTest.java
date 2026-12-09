@@ -22,7 +22,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * 발급 행의 created_at 은 어느 경로가 넣었든 같은 기준으로 저장한다 (실 PostgreSQL + Redis 필요)
+ * 발급 행의 created_at · deleted_at 은 어느 경로가 넣었든 같은 기준으로 저장한다 (실 PostgreSQL + Redis 필요)
  *
  * <p>컨테이너의 JVM 은 UTC 이고 JPA 는 hibernate.jdbc.time_zone(Asia/Seoul)로 저장한다. 개발 장비의 JVM 은 Asia/Seoul 이라
  * 두 기준이 겹쳐 어긋남이 보이지 않으므로, 이 시험은 JVM 기본 시간대를 UTC 로 둔다
@@ -34,6 +34,8 @@ class CouponIssueTimeBasisTest {
 
     @Autowired
     private DbLockIssueStrategy dbPath;
+    @Autowired
+    private CouponIssueService issueService;
     @Autowired
     private CouponIssueBatchWriter consumerPath;
     @Autowired
@@ -73,16 +75,36 @@ class CouponIssueTimeBasisTest {
         consumerPath.insertAll(couponId, Map.of(users.get(1), "time-basis-" + users.get(1)));
 
         // 변환 없이 열에 담긴 값 그대로
-        assertThat(Duration.between(stored(couponId, users.get(0)), stored(couponId, users.get(1))).abs())
+        assertThat(Duration.between(stored("created_at", couponId, users.get(0)), stored("created_at", couponId, users.get(1))).abs())
                 .as("두 행에 저장된 created_at 의 차이").isLessThan(Duration.ofMinutes(1));
         LocalDateTime read = couponIssueRepository.findByCouponIdAndUserId(couponId, users.get(1)).orElseThrow().getCreatedAt();
         assertThat(Duration.between(read, LocalDateTime.now()).abs())
                 .as("컨슈머 경로 행을 JPA 로 읽은 시각과 지금의 차이").isLessThan(Duration.ofMinutes(1));
     }
 
-    private LocalDateTime stored(Long couponId, Long userId) {
+    @Test
+    @DisplayName("만료 시각(deleted_at)은 두 경로와 되돌리기가 모두 만료일 0시(Asia/Seoul)로 저장한다")
+    void deletedAt_만료일_0시로_저장한다() {
+        Long couponId = fixture.coupon(10);
+        List<Long> users = fixture.users(2);
+        LocalDateTime midnight = couponRepository.findById(couponId).orElseThrow().getExpireDate().atStartOfDay();
+
+        dbPath.issueFor(couponId, users.get(0));
+        consumerPath.insertAll(couponId, Map.of(users.get(1), "time-basis-" + users.get(1)));
+
+        assertThat(stored("deleted_at", couponId, users.get(0))).as("DB 경로가 저장한 만료 시각").isEqualTo(midnight);
+        assertThat(stored("deleted_at", couponId, users.get(1))).as("컨슈머 경로가 저장한 만료 시각").isEqualTo(midnight);
+
+        // 사용했다가 결제 취소로 되돌려도 같은 값
+        Long issueId = couponIssueRepository.findByCouponIdAndUserId(couponId, users.get(0)).orElseThrow().getId();
+        issueService.consumeOnApproval(issueId, users.get(0));
+        issueService.returnOnCancel(issueId, users.get(0));
+        assertThat(stored("deleted_at", couponId, users.get(0))).as("되돌린 뒤의 만료 시각").isEqualTo(midnight);
+    }
+
+    private LocalDateTime stored(String column, Long couponId, Long userId) {
         return LocalDateTime.parse(jdbc.queryForObject(
-                "SELECT to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS') FROM coupon_issue WHERE coupon_id = ? AND user_id = ?",
+                "SELECT to_char(" + column + ", 'YYYY-MM-DD\"T\"HH24:MI:SS') FROM coupon_issue WHERE coupon_id = ? AND user_id = ?",
                 String.class, couponId, userId));
     }
 }
