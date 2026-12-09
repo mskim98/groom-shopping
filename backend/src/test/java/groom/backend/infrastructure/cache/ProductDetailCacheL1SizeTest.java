@@ -147,4 +147,29 @@ class ProductDetailCacheL1SizeTest {
         org.mockito.Mockito.clearInvocations(redis);
         assertThat(redisCallsForConcurrentReads(false, () -> { })).isEqualTo(20);
     }
+
+    @Test
+    @DisplayName("합치기를 켜도 첫 읽기가 진행 중일 때 무효화 알림이 지나갔으면 뒤에 온 요청은 기다리지 않고 직접 읽는다")
+    void 무효화가_지나간_뒤의_요청은_합쳐지지_않는다() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        givenEveryProductInL2(() -> {
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        ProductDetailCache cache = cache(100_000, true);
+        UUID id = UUID.randomUUID();
+        Thread first = Thread.ofVirtual().start(() -> cache.read(id, ProductDetailCacheL1SizeTest::noLoader));
+        Thread.sleep(200);
+        cache.onEvictMessage("body:" + id);
+        Thread second = Thread.ofVirtual().start(() -> cache.read(id, ProductDetailCacheL1SizeTest::noLoader));
+        Thread.sleep(200);
+        release.countDown();
+        first.join(5_000);
+        second.join(5_000);
+
+        verify(redis, times(2)).execute(any(RedisScript.class), anyList(), any(Object[].class));
+    }
 }

@@ -16,6 +16,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
@@ -59,6 +62,10 @@ public class ProductDetailCache {
     private static final Duration SEQ_TTL = Duration.ofHours(24);
     /** 상품 쓰기를 커밋한 서버가 상품 id 를 알리면 모든 서버가 자기 L1 에서 지운다. 메시지는 "<body|quantity|all>:<상품 id>" */
     public static final String EVICT_CHANNEL = "product-cache-evict";
+
+    // 같은 서버에서 한 상품의 L1 미스 읽기가 진행 중일 때 뒤따라온 요청이 기다리는 자리. 시작할 때의 무효화 횟수를 적어 두어, 그 뒤에 무효화가 지나갔으면 합치지 않는다
+    private record Flight(CompletableFuture<Optional<ProductDetail>> result, long bodyVersion, long quantityVersion) {
+    }
 
     /** 본문과 수량 한 쌍 - 컨트롤러가 status 를 수량에서 파생한다 */
     public record ProductDetail(ProductBody body, int stock) {
@@ -105,6 +112,12 @@ public class ProductDetailCache {
     private final Duration quantityL2Ttl;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Cache<UUID, ProductBody> bodies;
+    // 0 이면 L1 을 쓰지 않는다(Redis 만) - 담지 않으므로 읽기마다 L2 로 간다
+    private final boolean l1Enabled;
+    // 켜면 같은 상품의 동시 L1 미스를 서버 안에서 한 번의 읽기로 합친다 - 갑자기 몰리는 처음 보는 상품이 Redis · DB 로 한꺼번에 가는 것을 막는다
+    private final boolean singleFlight;
+    private final ConcurrentHashMap<UUID, Flight> inflight = new ConcurrentHashMap<>();
+    private final Counter coalesced = Metrics.counter("product.detail.cache.coalesced");
     // 본문 무효화 횟수 - 읽는 도중 무효화가 지나갔는지 가린다
     private final AtomicLong bodyEvictions = new AtomicLong();
     // 측정 · 운영용 스위치 - Redis 를 거치지 말아야 할 때만 끈다. 끄면 읽기는 L1 → DB 이고 쓰기 쪽의 L2 갱신 · L1 무효화는 그대로다
@@ -147,13 +160,15 @@ public class ProductDetailCache {
         this.jdbc = jdbc;
         this.graceMs = graceMs;
         this.quantityL2Ttl = Duration.ofMillis(quantityL2TtlMs);
-        // 상한 10만 건 - 넘치면 Caffeine 의 W-TinyLFU 가 덜 읽히는 상품부터 내보내므로 인기 상품이 L1 에 남는다
-        this.bodies = Caffeine.newBuilder().expireAfterWrite(Duration.ofMillis(l1TtlMs)).maximumSize(100_000).build();
+        this.l1Enabled = l1MaxSize > 0;
+        this.singleFlight = singleFlight;
+        // 상한(기본 10만 건) - 넘치면 Caffeine 의 W-TinyLFU 가 덜 읽히는 상품부터 내보내므로 인기 상품이 L1 에 남는다
+        this.bodies = Caffeine.newBuilder().expireAfterWrite(Duration.ofMillis(l1TtlMs)).maximumSize(l1MaxSize).build();
         Duration quantityTtl = Duration.ofMillis(quantityL1TtlMs);
         Duration liveTtl = Duration.ofMillis(Math.min(quantityL1TtlMs, LIVE_QUANTITY_L1_MS));
         this.quantities = Caffeine.newBuilder()
                 .expireAfter(Expiry.writing((UUID id, Quantity quantity) -> quantity.live() ? liveTtl : quantityTtl))
-                .maximumSize(100_000).build();
+                .maximumSize(l1MaxSize).build();
         Metrics.gauge("product.detail.cache.l1.entries", Tags.of("cache", "body"), bodies, Cache::estimatedSize);
         Metrics.gauge("product.detail.cache.l1.entries", Tags.of("cache", "quantity"), quantities, Cache::estimatedSize);
     }
@@ -184,29 +199,62 @@ public class ProductDetailCache {
 
     /** 본문과 수량을 읽는다. 상품이 없으면 빈 값이다. loader 는 L1 · L2 가 모두 비었을 때만 부른다 */
     public Optional<ProductDetail> read(UUID id, Function<UUID, Optional<Product>> loader) {
-        L2Read l2 = null;
         ProductBody cached = bodies.getIfPresent(id);
-        Optional<ProductBody> body;
         if (cached != null) {
             l1Hit.increment();
-            body = Optional.of(cached);
-        } else {
-            l1Miss.increment();
-            long evictionsBefore = bodyEvictions.get();
-            l2 = l2Enabled ? readL2(id) : null;
-            body = readBody(id, l2, evictionsBefore, loader);
+            return detail(id, cached, null);
         }
-        if (body.isEmpty()) {
-            return Optional.empty();
+        l1Miss.increment();
+        return singleFlight ? readMissCoalesced(id, loader) : readMiss(id, loader);
+    }
+
+    private Optional<ProductDetail> readMiss(UUID id, Function<UUID, Optional<Product>> loader) {
+        long evictionsBefore = bodyEvictions.get();
+        L2Read l2 = l2Enabled ? readL2(id) : null;
+        Optional<ProductBody> body = readBody(id, l2, evictionsBefore, loader);
+        return body.isEmpty() ? Optional.empty() : detail(id, body.get(), l2);
+    }
+
+    // 먼저 온 요청(leader)이 읽는 동안 같은 상품의 요청은 그 결과를 기다린다. leader 가 시작한 뒤 무효화가 지나갔으면 기다리지 않고 직접 읽는다
+    // shortcut: leader 가 시작한 뒤 읽기가 끝나기 전에 도착한 요청이 같은 무효화 횟수라면 같은 결과를 받는다 - 쓰기와 겹친 읽기와 같은 수준의 낡음이다
+    private Optional<ProductDetail> readMissCoalesced(UUID id, Function<UUID, Optional<Product>> loader) {
+        long bodyVersion = bodyEvictions.get();
+        long quantityVersion = quantityEvictions.get(stripe(id));
+        Flight mine = new Flight(new CompletableFuture<>(), bodyVersion, quantityVersion);
+        Flight leader = inflight.putIfAbsent(id, mine);
+        if (leader != null) {
+            if (leader.bodyVersion() != bodyVersion || leader.quantityVersion() != quantityVersion) {
+                return readMiss(id, loader);
+            }
+            coalesced.increment();
+            try {
+                return leader.result().join();
+            } catch (CompletionException e) {
+                throw e.getCause() instanceof RuntimeException cause ? cause : e;
+            }
         }
-        OptionalInt stock = quantity(id, body.get(), l2);
+        try {
+            Optional<ProductDetail> result = readMiss(id, loader);
+            mine.result().complete(result);
+            return result;
+        } catch (RuntimeException e) {
+            mine.result().completeExceptionally(e);
+            throw e;
+        } finally {
+            inflight.remove(id, mine);
+        }
+    }
+
+    // l2 는 이번 요청이 본문을 읽으며 함께 가져온 것 - 본문이 L1 에 있었거나 L2 를 끄면 null 이다
+    private Optional<ProductDetail> detail(UUID id, ProductBody body, L2Read l2) {
+        OptionalInt stock = quantity(id, body, l2);
         if (stock.isEmpty()) {
             // 다른 인스턴스가 지운 상품 - 이 인스턴스의 L1 본문이 남아 있어도 없는 상품이다
             bodies.invalidate(id);
             rememberAbsent(id);
             return Optional.empty();
         }
-        return Optional.of(new ProductDetail(body.get(), stock.getAsInt()));
+        return Optional.of(new ProductDetail(body, stock.getAsInt()));
     }
 
     private L2Read readL2(UUID id) {
@@ -269,6 +317,9 @@ public class ProductDetailCache {
 
     // 읽는 사이에 무효화가 지나갔으면 옛 본문일 수 있으므로 담았다가 바로 뺀다 - 안 빼면 L1 만료(30초)까지 남는다
     private void cacheBody(UUID id, ProductBody body, long evictionsBefore) {
+        if (!l1Enabled) {
+            return;
+        }
         bodies.put(id, body);
         if (bodyEvictions.get() != evictionsBefore) {
             bodies.invalidate(id);
@@ -298,7 +349,7 @@ public class ProductDetailCache {
         int stripe = stripe(id);
         long evictionsBefore = l2 == null ? quantityEvictions.get(stripe) : l2.quantityEvictionsBefore();
         Optional<Quantity> loaded = loadQuantity(id, body, l2);
-        loaded.ifPresent(value -> {
+        loaded.filter(value -> l1Enabled).ifPresent(value -> {
             quantities.put(id, value);
             // 읽는 사이에 무효화가 지나갔으면 옛 수량일 수 있다 - cacheBody 와 같다
             if (quantityEvictions.get(stripe) != evictionsBefore) {
