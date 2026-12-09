@@ -91,7 +91,7 @@ def window(log, a, b):
 reset_db()
 img = backends(IMAGE, env, tag=label, COUPON_ISSUE_STRATEGY='stream')
 redis('flushall')
-run_k6(COND + '-warmup', 'k6/scripts/product-detail-final.js', f'{OUT}/g9b/{COND}-warmup', args + ['HOLD_S=20', 'RAMP_S=5'], tries=1)
+run_k6(COND + '-warmup', 'k6/scripts/product-detail-final.js', f'{OUT}/g9b/{COND}-warmup', args + [f"HOLD_S={os.environ.get('G9_WARM_S', '20')}", 'RAMP_S=5'], tries=1)  # R134-76: 새 설정은 5분(G9_WARM_S=300)
 time.sleep(8)
 swap0 = vm()[1]
 threading.Thread(target=watch_memory, daemon=True).start()
