@@ -4,14 +4,17 @@ import java.sql.PreparedStatement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -48,6 +51,11 @@ public class CouponIssueBatchWriter {
             " ON CONFLICT (coupon_id, user_id) DO NOTHING RETURNING user_id";
 
     private final JdbcTemplate jdbcTemplate;
+
+    // JPA(DB 경로 포함)가 시각을 저장하는 시간대. 이 값 없이 raw JDBC 로 넣으면 JVM 시간대(컨테이너는 UTC)로 저장돼 같은 열에 두 기준이 섞인다
+    // 비어 있으면 JPA 도 JVM 시간대를 쓴다
+    @Value("${spring.jpa.properties.hibernate.jdbc.time_zone:}")
+    private String jpaTimeZone = "";
 
     /**
      * 한 배치의 처리 결과
@@ -140,6 +148,7 @@ public class CouponIssueBatchWriter {
 
         Timestamp createdAt = Timestamp.valueOf(LocalDateTime.now());
         Timestamp deletedAt = Timestamp.valueOf(expiresAt);
+        TimeZone storedZone = jpaTimeZone.isBlank() ? TimeZone.getDefault() : TimeZone.getTimeZone(jpaTimeZone);
 
         return jdbcTemplate.query(connection -> {
             PreparedStatement ps = connection.prepareStatement(sql.toString());
@@ -147,7 +156,7 @@ public class CouponIssueBatchWriter {
             for (Long userId : userIds) {
                 ps.setLong(p++, couponId);
                 ps.setLong(p++, userId);
-                ps.setTimestamp(p++, createdAt);
+                ps.setTimestamp(p++, createdAt, Calendar.getInstance(storedZone));
                 ps.setTimestamp(p++, deletedAt);
                 ps.setString(p++, requestIdByUser.get(userId));
             }
