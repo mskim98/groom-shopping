@@ -131,12 +131,18 @@ public class ProductDetailCache {
         this(redis, jdbc, l1TtlMs, graceMs, quantityL2TtlMs, l1TtlMs);
     }
 
+    ProductDetailCache(StringRedisTemplate redis, JdbcTemplate jdbc, long l1TtlMs, long graceMs, long quantityL2TtlMs, long quantityL1TtlMs) {
+        this(redis, jdbc, l1TtlMs, graceMs, quantityL2TtlMs, quantityL1TtlMs, 100_000L, false);
+    }
+
     @Autowired
     public ProductDetailCache(StringRedisTemplate redis, JdbcTemplate jdbc,
                               @Value("${product.cache.l1-ttl-ms:30000}") long l1TtlMs,
                               @Value("${product.cache.old-version-grace-ms:5000}") long graceMs,
                               @Value("${product.cache.quantity-l2-ttl-ms:10000}") long quantityL2TtlMs,
-                              @Value("${product.cache.quantity-l1-ttl-ms:30000}") long quantityL1TtlMs) {
+                              @Value("${product.cache.quantity-l1-ttl-ms:30000}") long quantityL1TtlMs,
+                              @Value("${product.cache.l1-max-size:100000}") long l1MaxSize,
+                              @Value("${product.cache.l1-single-flight:false}") boolean singleFlight) {
         this.redis = redis;
         this.jdbc = jdbc;
         this.graceMs = graceMs;
@@ -428,6 +434,12 @@ public class ProductDetailCache {
             logOnce("[PRODUCT_CACHE_WRITE_FAILED] id={} cause={}", id, e.toString());
         }
         publishEviction("all", id);
+    }
+
+    // 시험 - 본문 L1 의 항목 수(대기 중인 정리를 끝낸 값)
+    long l1BodyEntries() {
+        bodies.cleanUp();
+        return bodies.estimatedSize();
     }
 
     // 시험이 수량 L1 만 비운 상태(본문 L1 은 남음)를 만든다 - 운영에서는 두 항목의 쓰기 시각이 달라 만료 시점이 어긋날 수 있다
