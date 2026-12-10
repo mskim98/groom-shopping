@@ -10,6 +10,7 @@ import groom.backend.domain.payment.model.PaymentCompensation;
 import groom.backend.domain.payment.model.enums.CompensationStatus;
 import groom.backend.domain.payment.model.enums.PaymentMethod;
 import groom.backend.domain.payment.repository.PaymentCompensationRepository;
+import groom.backend.domain.payment.repository.PaymentRepository;
 import groom.backend.infrastructure.product.StockWarmUpRunner;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -55,6 +56,8 @@ class PaymentCompensationAcquireIntegrationTest {
 
     @Autowired
     private PaymentCompensationRepository compensationRepository;
+    @Autowired
+    private PaymentRepository paymentClaims;
     @Autowired
     private SpringDataPaymentCompensationRepository jpaRepository;
     @Autowired
@@ -193,6 +196,67 @@ class PaymentCompensationAcquireIntegrationTest {
         Set<UUID> recoveredIds = toIds(recovered);
         assertThat(recoveredIds).as("2분 전에 멈춘 PROCESSING 행은 회수 대상이다").contains(stale.getId());
         assertThat(recoveredIds).as("방금 갱신된 PROCESSING 행은 회수 대상이 아니다").doesNotContain(fresh.getId());
+    }
+
+    // ── 선점 시각의 기준: DB 세션 시간대가 앱의 저장 기준(Asia/Seoul)과 달라도 임대가 유지된다 ──
+
+    @Test
+    @DisplayName("DB 세션이 UTC 여도 방금 선점한 보상 행은 임대 시간 안에 다시 선점되지 않는다")
+    void claimedCompensation_isNotReclaimedWithinLease_whenDbSessionIsUtc() {
+        PaymentCompensation row = seedCompensation();
+        LocalDateTime now = LocalDateTime.now().plusSeconds(1);
+
+        assertThat(toIds(inUtcSession(() -> compensationRepository.findRetryable(now, now.minusSeconds(90), 500))))
+                .as("첫 선점").contains(row.getId());
+
+        LocalDateTime later = now.plusSeconds(30);
+        assertThat(toIds(inUtcSession(() -> compensationRepository.findRetryable(later, later.minusSeconds(90), 500))))
+                .as("30초 뒤의 두 번째 선점(임대 90초)").doesNotContain(row.getId());
+    }
+
+    @Test
+    @DisplayName("DB 세션이 UTC 여도 방금 대사용으로 집은 READY 결제는 임대 시간 안에 다시 집히지 않는다")
+    void claimedReadyPayment_isNotReclaimedWithinLease_whenDbSessionIsUtc() {
+        UUID id = seedCompensation().getPaymentId();
+        LocalDateTime now = LocalDateTime.now();
+        updatePayment(id, "status = 'READY', updated_at = :at", now.minusMinutes(10));
+
+        assertThat(inUtcSession(() -> paymentClaims.findStaleReady(now.minusMinutes(5), 500)))
+                .as("첫 선점").extracting(Payment::getId).contains(id);
+
+        assertThat(inUtcSession(() -> paymentClaims.findStaleReady(now.plusSeconds(60).minusMinutes(5), 500)))
+                .as("60초 뒤의 두 번째 선점(임대 5분)").extracting(Payment::getId).doesNotContain(id);
+    }
+
+    @Test
+    @DisplayName("DB 세션이 UTC 여도 방금 대사용으로 집은 PENDING 결제는 임대 시간 안에 다시 집히지 않는다")
+    void claimedPendingPayment_isNotReclaimedWithinLease_whenDbSessionIsUtc() {
+        UUID id = seedCompensation().getPaymentId();
+        LocalDateTime now = LocalDateTime.now();
+        updatePayment(id, "payment_key = 'pk-lease-" + id + "', requested_at = :at, updated_at = :at", now.minusMinutes(10));
+
+        assertThat(inUtcSession(() -> paymentClaims.findStalePending(now.minusMinutes(3), now.minusMinutes(5), 500)))
+                .as("첫 선점").extracting(Payment::getId).contains(id);
+
+        LocalDateTime later = now.plusSeconds(60);
+        assertThat(inUtcSession(() -> paymentClaims.findStalePending(later.minusMinutes(3), later.minusMinutes(5), 500)))
+                .as("60초 뒤의 두 번째 선점(임대 5분)").extracting(Payment::getId).doesNotContain(id);
+    }
+
+    // 컨테이너 구성(JVM 시간대 UTC)에서 DB 의 now() 가 갖는 값을 호스트 시간대와 상관없이 만든다
+    private <T> T inUtcSession(Supplier<T> action) {
+        return executeInNewTransaction(() -> {
+            entityManager.createNativeQuery("SET LOCAL TIME ZONE 'UTC'").executeUpdate();
+            return action.get();
+        });
+    }
+
+    private void updatePayment(UUID id, String assignments, LocalDateTime at) {
+        executeInNewTransaction(() -> entityManager
+                .createNativeQuery("UPDATE payment SET " + assignments + " WHERE id = :id")
+                .setParameter("at", at)
+                .setParameter("id", id)
+                .executeUpdate());
     }
 
     private void setUpdatedAtDirectly(UUID id, LocalDateTime updatedAt) {

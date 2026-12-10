@@ -128,6 +128,7 @@ services:
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=15d'
       - '--web.enable-lifecycle'
+      - '--web.enable-remote-write-receiver'   # k6 -o experimental-prometheus-rw 가 지표를 밀어 넣는 수신구
     ports:
       - "9090:9090"
     networks:
@@ -145,6 +146,11 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=admin
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_INSTALL_PLUGINS=redis-datasource
+      # 패널 한 장을 서버에서 PNG 로 그린다(/render/d-solo/…)
+      - GF_RENDERING_SERVER_URL=http://renderer:8081/render
+      - GF_RENDERING_CALLBACK_URL=http://grafana:3000/
+      # 로컬 전용 값 - Grafana 가 기본 토큰("-")을 거절한다. 렌더러의 AUTH_TOKEN 과 같아야 한다
+      - GF_RENDERING_RENDERER_TOKEN=${GRAFANA_RENDER_TOKEN:-local-render-only}
     ports:
       - "3030:3000"
     networks:
@@ -153,6 +159,14 @@ services:
       - prometheus
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  renderer:
+    image: grafana/grafana-image-renderer:latest
+    container_name: renderer
+    environment:
+      - AUTH_TOKEN=${GRAFANA_RENDER_TOKEN:-local-render-only}
+    networks:
+      - monitoring
 
   # Node Exporter (서버 리소스 모니터링)
   node-exporter:

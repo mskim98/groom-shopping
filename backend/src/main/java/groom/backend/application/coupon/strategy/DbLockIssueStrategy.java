@@ -8,9 +8,10 @@ import groom.backend.domain.coupon.model.entity.CouponIssue;
 import groom.backend.domain.coupon.repository.CouponIssueRepository;
 import groom.backend.domain.coupon.repository.CouponRepository;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
+import java.time.ZoneId;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +41,10 @@ public class DbLockIssueStrategy implements CouponIssueStrategy {
 
     private final CouponRepository couponRepository;
     private final CouponIssueRepository couponIssueRepository;
+
+    // JPA 가 시각을 저장하는 시간대(비어 있으면 JVM 시간대) - 만료일 0시는 이 시간대의 0시다
+    @Value("${spring.jpa.properties.hibernate.jdbc.time_zone:}")
+    private String jpaTimeZone = "";
 
     @Override
     public String name() {
@@ -79,7 +84,7 @@ public class DbLockIssueStrategy implements CouponIssueStrategy {
                     .coupon(coupon)
                     .userId(userId)
                     .createdAt(LocalDateTime.now())
-                    .deletedAt(LocalDateTime.of(coupon.getExpireDate(), LocalTime.MIN))
+                    .deletedAt(expiresAt(coupon))
                     .build());
             return CouponIssueResult.success(saved.getId());
         } catch (DataIntegrityViolationException e) {
@@ -88,5 +93,12 @@ public class DbLockIssueStrategy implements CouponIssueStrategy {
                     couponId, userId);
             return CouponIssueResult.alreadyIssued();
         }
+    }
+
+    // 저장 시간대의 만료일 0시를 JVM 시각으로 옮겨 넘긴다 - JPA 가 저장하며 다시 저장 시간대로 바꾼다
+    // 그대로 만료일 0시를 넘기면 JVM 이 UTC 인 컨테이너에서 09:00 이 저장돼, 컨슈머 · 되돌리기(0시)와 만료가 9시간 어긋난다
+    private LocalDateTime expiresAt(Coupon coupon) {
+        ZoneId stored = jpaTimeZone.isBlank() ? ZoneId.systemDefault() : ZoneId.of(jpaTimeZone);
+        return coupon.getExpireDate().atStartOfDay(stored).withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
     }
 }

@@ -3,6 +3,7 @@ package groom.backend.infrastructure.cache;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockingDetails;
@@ -17,6 +18,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.script.RedisScript;
 
 // 상품 상세가 L1(1초) → L2(포인터 + 버전 값) → DB 순으로 본문을 읽고, 수량은 본문과 따로 1초 캐시되는지 본다
 @DisplayName("상품 상세 L1/L2 캐시")
@@ -89,6 +91,8 @@ class ProductDetailCacheTest extends ProductCacheTestBase {
     void findById_Redis_읽기_실패_DB로_200이다() throws Exception {
         UUID id = save("detail-d", 1500, 7, false);
         doThrow(new RedisConnectionFailureException("down")).when(redis).opsForValue();
+        // 본문 읽기는 Lua 한 번이라 그것도 실패시킨다
+        doThrow(new RedisConnectionFailureException("down")).when(redis).execute(any(RedisScript.class), anyList(), any(Object[].class));
 
         mockMvc.perform(get("/v1/product/{id}", id))
                 .andExpect(status().isOk())

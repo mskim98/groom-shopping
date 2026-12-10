@@ -79,8 +79,11 @@ public class CouponAsyncIssueService {
         String requestId = UUID.randomUUID().toString();
         CouponStockRedisRepository.IssueResult gate;
         try {
-            gate = redisCircuit.call(() -> latency.timed("accept_lua", command, 0L,
-                    () -> script.apply(couponId, userId, requestId)));
+            gate = redisCircuit.call(() -> {
+                // 장애 동안 DB 경로가 발급한 몫을 먼저 반영한다 - 안 하면 게이트가 없는 자리를 접수해 FAILED 로 끝난다
+                couponStockRecoveryService.reflectBypassed(couponId);
+                return latency.timed("accept_lua", command, 0L, () -> script.apply(couponId, userId, requestId));
+            });
         } catch (DataAccessException | CallNotPermittedException e) {
             // Redis 한 곳에서 판정하므로 끊기면 접수로 통과시킬 수 없다. DB 경로가 같은 쿠폰 행 잠금으로 대신 판정한다
             // 스크립트가 던진 경우 접수 상태는 알 수 없다(Lua 는 원자적이라 일부만 쓰이지 않는다 - 응답만 유실됐을 수 있다)
@@ -117,6 +120,7 @@ public class CouponAsyncIssueService {
     private CouponIssueResult issueThroughDb(Long couponId, Long userId) {
         CouponIssueResult result = dbLockIssueStrategy.issueFor(couponId, userId);
         if (result.status() == CouponIssueResult.Status.SUCCESS) {
+            couponStockRecoveryService.markBypassed(couponId);
             myCouponCacheEvictor.evict(userId);
         }
         return result;

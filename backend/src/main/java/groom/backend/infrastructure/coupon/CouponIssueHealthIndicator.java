@@ -11,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
@@ -36,6 +37,7 @@ public class CouponIssueHealthIndicator implements HealthIndicator {
     // 복구는 활성 쿠폰 전체의 Redis 읽기와 DB 발급 수 COUNT 를 포함한다. 프로브 스레드에서 돌리면 헬스 요청이 그만큼 걸려
     // 로드밸런서의 제한 시간을 넘기므로 전용 스레드 하나로 넘기고, 돌고 있는 동안은 다시 예약하지 않는다
     private final AtomicBoolean recoveryScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean reflectScheduled = new AtomicBoolean(false);
     private final ExecutorService recoveryExecutor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "coupon-stock-recovery");
         thread.setDaemon(true);
@@ -53,10 +55,40 @@ public class CouponIssueHealthIndicator implements HealthIndicator {
         return Health.up().build();
     }
 
+    // 접수가 오지 않는 서버도 DB 경로 발급분을 반영한다. Redis 가 끊겨 있으면 명령 제한 시간만큼 걸리므로 공용 스케줄러가 아니라 전용 스레드에서 돈다
+    @Scheduled(fixedDelayString = "${coupon.recovery.bypass-sync-ms:1000}",
+            initialDelayString = "${coupon.recovery.bypass-sync-ms:1000}")
+    public void reflectBypassedIssues() {
+        if (!reflectScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        recoveryExecutor.execute(() -> {
+            try {
+                couponStockRecoveryService.reflectAllBypassed();
+            } catch (Exception e) {
+                log.debug("[COUPON_BYPASS_REFLECT_FAILED] error={}", e.toString());
+            } finally {
+                reflectScheduled.set(false);
+            }
+        });
+    }
+
     // Redis 가 비워졌다면 전용 스레드에서 복구가 돈다
     // 복구가 예외로 끝나도 다음 검사가 다시 예약한다 - Redis 장애는 접수가 503 으로, Redis 헬스가 따로 알린다
     private void scheduleRecoveryIfDue() {
-        if (!dueForStockCheck() || !recoveryScheduled.compareAndSet(false, true)) {
+        if (dueForStockCheck()) {
+            scheduleRecovery();
+        }
+    }
+
+    // health 를 아무도 부르지 않는 배치에서도 비워진 Redis 를 되세운다. 검사는 활성 쿠폰의 재고 키를 읽기만 하고, 모두 있으면 아무것도 쓰지 않는다
+    @Scheduled(fixedDelayString = "${coupon.recovery.check-ms:5000}", initialDelayString = "${coupon.recovery.check-ms:5000}")
+    public void checkStockKeys() {
+        scheduleRecovery();
+    }
+
+    private void scheduleRecovery() {
+        if (!recoveryScheduled.compareAndSet(false, true)) {
             return;
         }
         recoveryExecutor.execute(() -> {

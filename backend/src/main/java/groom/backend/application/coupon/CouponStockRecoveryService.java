@@ -4,6 +4,9 @@ import groom.backend.domain.coupon.model.entity.Coupon;
 import groom.backend.domain.coupon.repository.CouponIssueRepository;
 import groom.backend.domain.coupon.repository.CouponRepository;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +50,47 @@ public class CouponStockRecoveryService {
         return recovering.get();
     }
 
+    // 이 서버가 DB 경로로 발급해 Redis 에 아직 반영하지 않은 쿠폰. 값은 표시할 때마다 새 객체라, 반영하는 동안 들어온 표시는 지워지지 않는다
+    // shortcut: 메모리에만 둔다 - 반영 전에 서버가 죽으면 그 발급분은 컨슈머의 수량 상한이 막고(FAILED), DB 에 두려면 스키마가 필요하다
+    private final Map<Long, Object> bypassed = new ConcurrentHashMap<>();
+    // 반영이 끝나기 전에 같은 쿠폰의 다른 접수가 게이트를 지나지 않게 쿠폰마다 잠근다
+    private final Map<Long, ReentrantLock> reflecting = new ConcurrentHashMap<>();
+
+    /** DB 경로 발급이 커밋된 뒤에 부른다 */
+    public void markBypassed(Long couponId) {
+        bypassed.put(couponId, new Object());
+    }
+
+    /**
+     * DB 경로 발급분이 남아 있으면 Redis 의 명단 · 재고에 반영한다. 게이트를 부르기 전에 부른다
+     * DB 의 발급자 전원을 읽으므로 다른 서버가 DB 경로로 발급한 것도 함께 반영된다. Redis 가 아직 끊겨 있으면 던지고 표시는 남는다
+     */
+    public void reflectBypassed(Long couponId) {
+        if (!bypassed.containsKey(couponId)) {
+            return;
+        }
+        ReentrantLock lock = reflecting.computeIfAbsent(couponId, id -> new ReentrantLock());
+        lock.lock();
+        try {
+            Object mark = bypassed.get(couponId);
+            if (mark == null) {
+                return;
+            }
+            // 재고 키가 없으면 표시를 남긴다 - 복구가 이 발급보다 먼저 센 값을 심을 수 있어, 키가 선 뒤에 다시 반영한다
+            if (couponStockRedisRepository.reflectIssued(couponId, couponIssueRepository.findUserIdsByCouponId(couponId))) {
+                bypassed.remove(couponId, mark);
+                log.warn("[COUPON_BYPASS_REFLECTED] couponId={}", couponId);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** 접수가 없는 서버도 반영하게 주기 검사가 부른다 */
+    public void reflectAllBypassed() {
+        bypassed.keySet().forEach(this::reflectBypassed);
+    }
+
     // 마지막 검사에서 재고 키가 없는 활성 쿠폰이 있었는가. 헬스 체크가 읽기만 한다 - 키를 읽는 일은 복구 스레드가 한다
     private final AtomicBoolean stockMissing = new AtomicBoolean(false);
 
@@ -57,7 +101,7 @@ public class CouponStockRecoveryService {
     /**
      * 재고 키가 없는 활성 쿠폰이 하나라도 있으면 {@link #recoverAll()} 을 돌린다
      *
-     * <p>호출처는 부팅 워밍업과 헬스 체크다. Redis 가 비워진 뒤 재기동 없이도 복구가 돌게 하려는 것이다
+     * <p>호출처는 부팅 워밍업, 헬스 체크, 주기 검사({@code coupon.recovery.check-ms})다. Redis 가 비워진 뒤 재기동 없이도 복구가 돌게 하려는 것이다
      * 키가 모두 있으면 DB 발급 수도 세지 않는다 - 헬스 체크마다 쿠폰 전체의 COUNT 를 돌릴 이유가 없다
      *
      * @return 복구를 돌렸으면 true
@@ -130,6 +174,9 @@ public class CouponStockRecoveryService {
         }
         long quantity = coupon.getQuantity() == null ? 0L : coupon.getQuantity();
         long confirmed = couponIssueRepository.countByCoupon_Id(couponId);
+        List<Long> issuedUsers = couponIssueRepository.findUserIdsByCouponId(couponId);
+        // 세고 나서 명단을 읽는 사이에 DB 경로가 발급했으면 명단이 더 크다 - 명단에 든 사람의 몫은 재고에서도 빠져야 한다
+        confirmed = Math.max(confirmed, issuedUsers.size());
         long remaining = quantity - confirmed;
 
         if (remaining < 0) {
@@ -140,8 +187,7 @@ public class CouponStockRecoveryService {
         }
         // 명단이 먼저다. 재고 키가 먼저 생기면 명단이 비어 있는 동안 이미 받은 사용자가 게이트를 다시 통과한다
         // 키가 없는 동안 접수는 NOT_INITIALIZED 로 503 을 받으므로 이 순서로 열어도 닫힌 채 복원된다
-        couponStockRedisRepository.addIssuedUsers(couponId,
-                couponIssueRepository.findUserIdsByCouponId(couponId));
+        couponStockRedisRepository.addIssuedUsers(couponId, issuedUsers);
         boolean planted = couponStockRedisRepository.initStockIfAbsent(couponId, remaining);
         if (planted) {
             log.warn("[COUPON_STOCK_RECOVERED] couponId={}, remaining={}, confirmed={}",

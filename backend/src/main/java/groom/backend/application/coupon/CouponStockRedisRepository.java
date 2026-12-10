@@ -156,6 +156,28 @@ public class CouponStockRedisRepository {
             Long.class
     );
 
+    /**
+     * DB 에 발급 행이 있는 사용자를 명단에 넣고, 새로 들어간 수만큼 재고를 깎는다. 여러 번 · 여러 서버가 불러도 결과가 같고 재고를 올리지 않는다
+     * 재고 키가 없으면 아무것도 쓰지 않는다(-2) - 그때는 복구가 DB 로 다시 세운다. KEYS[1]=재고 키, KEYS[2]=발급자 SET 키, ARGV=userId 들
+     */
+    private static final RedisScript<Long> REFLECT_ISSUED_SCRIPT = new DefaultRedisScript<>(
+            """
+                    if redis.call('EXISTS', KEYS[1]) == 0 then
+                        return -2
+                    end
+                    local added = 0
+                    for i = 1, #ARGV do
+                        added = added + redis.call('SADD', KEYS[2], ARGV[i])
+                    end
+                    if added > 0 then
+                        redis.call('DECRBY', KEYS[1], added)
+                    end
+                    return added
+                    """,
+            Long.class
+    );
+    private static final int REFLECT_CHUNK = 1000;
+
     // RedisTemplate : 스프링이 제공하는 Redis 명령 실행 도구. private final 로 안전하게 주입받는다.
     private final RedisTemplate<String, String> redisTemplate;
 
@@ -310,6 +332,24 @@ public class CouponStockRedisRepository {
         String[] members = userIds.stream().map(String::valueOf).toArray(String[]::new);
         Long added = redisTemplate.opsForSet().add(issuedUsersKey(couponId), members);
         return added == null ? 0L : added;
+    }
+
+    /**
+     * 게이트 밖(DB 경로)에서 발급된 사용자를 명단과 재고에 반영한다
+     *
+     * @return 재고 키가 없어 아무것도 쓰지 않았으면 false
+     */
+    public boolean reflectIssued(Long couponId, List<Long> userIds) {
+        List<String> keys = List.of(stockKey(couponId), issuedUsersKey(couponId));
+        for (int from = 0; from < userIds.size(); from += REFLECT_CHUNK) {
+            Object[] chunk = userIds.subList(from, Math.min(from + REFLECT_CHUNK, userIds.size()))
+                    .stream().map(String::valueOf).toArray();
+            Long added = redisTemplate.execute(REFLECT_ISSUED_SCRIPT, keys, chunk);
+            if (added != null && added == -2L) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 발급자 SET 크기(SCARD). 보정 배치의 대조식에 쓴다 */

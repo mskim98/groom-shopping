@@ -34,6 +34,8 @@ render_servers() {
     for b in $BACKENDS; do echo "      - $b"; done
   } > "$ov"
   DC="docker compose -p $PROJECT -f $ROOT/docker-compose.yml -f $ROOT/k6/loadtest/docker-compose.loadtest.yml -f $ov"
+  # 측정 회차 전용 덧씌우기(예: cpuset 분리)를 하나 더 붙이는 손잡이 - 비우면 예전과 같다
+  [ -z "${EXTRA_COMPOSE:-}" ] || DC="$DC -f $EXTRA_COMPOSE"
 }
 render_servers
 

@@ -1,0 +1,1961 @@
+{
+ "uid": "r134-measure",
+ "title": "r134 측정",
+ "schemaVersion": 39,
+ "version": 1,
+ "timezone": "utc",
+ "panels": [
+  {
+   "id": 11,
+   "type": "timeseries",
+   "title": "결제 이벤트 컨슈머 랙 · Outbox PENDING 행 수 (건, 초당 30건 확정 중 서버 강제 종료 10회)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 110,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_consumergroup_lag{consumergroup=\"payment-event-group\",topic=\"payment-events\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_outbox_pending)",
+     "legendFormat": "Outbox PENDING 행",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 12,
+   "type": "timeseries",
+   "title": "DLQ 적재 수 · 처리 실패(재시도 포함) 횟수 (누계, 건) — 장애 주입",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 120,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_topic_partition_current_offset{topic=\"payment-events-dlq\"}) - scalar(sum(kafka_topic_partition_current_offset{topic=\"payment-events-dlq\"} @ start()))",
+     "legendFormat": "DLQ 적재 누계",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum(spring_kafka_listener_seconds_count{name=~\"payment-event-listener.*\",result=\"failure\"})",
+     "legendFormat": "처리 실패 누계",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 20000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 13,
+   "type": "timeseries",
+   "title": "DB 읽기 실패 30초 — 컨슈머 랙(건)과 db-ledger 회로 OPEN 서버 수",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 130,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_consumergroup_lag{consumergroup=\"payment-event-group\",topic=\"payment-events\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum(resilience4j_circuitbreaker_state{name=\"db-ledger\",state=\"open\"})",
+     "legendFormat": "회로 OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 14,
+   "type": "bargauge",
+   "title": "서버 강제 종료 10회 부하 뒤 DB 대조 (건, 2회 평균, 미완료 = PG 승인됐는데 DONE 아님) — Outbox 도입 전(재구성) · 후",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 140,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "r134_g1_count{order=\"1b\"}",
+     "legendFormat": "{{series}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "B",
+     "expr": "r134_g1_count{order=\"1a\"}",
+     "legendFormat": "{{series}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "C",
+     "expr": "r134_g1_count{order=\"2b\"}",
+     "legendFormat": "{{series}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "D",
+     "expr": "r134_g1_count{order=\"2a\"}",
+     "legendFormat": "{{series}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "E",
+     "expr": "r134_g1_count{order=\"3b\"}",
+     "legendFormat": "{{series}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "F",
+     "expr": "r134_g1_count{order=\"3a\"}",
+     "legendFormat": "{{series}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "basic",
+    "showUnfilled": false,
+    "namePlacement": "left",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 21,
+   "type": "timeseries",
+   "title": "보상 행 상태별 건수와 30초(배치 1회차)당 PG 취소 성공 수 (건) — 후처리 실패 200건",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 210,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(r134_compensation_rows{label=\"PENDING\"}) or vector(0)",
+     "legendFormat": "대기 (PENDING)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum(r134_compensation_rows{label=\"PROCESSING\"}) or vector(0)",
+     "legendFormat": "처리 중 (PROCESSING)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "sum(r134_compensation_rows{label=\"SUCCEEDED\"}) or vector(0)",
+     "legendFormat": "취소 완료 (SUCCEEDED)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "D",
+     "expr": "sum(r134_compensation_rows{label=\"FAILED\"}) or vector(0)",
+     "legendFormat": "취소 실패 (FAILED)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "E",
+     "expr": "clamp_min((sum(r134_compensation_rows{label=\"SUCCEEDED\"}) or vector(0)) - (sum(r134_compensation_rows{label=\"SUCCEEDED\"} offset 30s) or vector(0)), 0)",
+     "legendFormat": "직전 30초에 늘어난 취소 완료",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 22,
+   "type": "timeseries",
+   "title": "취소 서킷(toss-cancel) OPEN 서버 수와 배치 회차 누계 (PG 취소 500 주입)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 220,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(resilience4j_circuitbreaker_state{name=\"toss-cancel\",state=\"open\"})",
+     "legendFormat": "서킷 OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "r134_log_total{label=\"comp_batch_skip\"} - r134_log_total{label=\"comp_batch_skip\"} @ start()",
+     "legendFormat": "OPEN 이라 생략한 회차(누계, 서버 2대 합)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "r134_log_total{label=\"comp_batch_run\"} - r134_log_total{label=\"comp_batch_run\"} @ start()",
+     "legendFormat": "실행한 회차(누계, 서버 2대 합)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 31,
+   "type": "timeseries",
+   "title": "승인 요청 표시가 남은 결제 수와 대사 작업이 복구한 결제 누계 (건) — 부하 중 서버 강제 종료 10회",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 310,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max(r134_pending_marker)",
+     "legendFormat": "표시가 남은 PENDING 결제",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "r134_log_total{label=\"reconciled\"} - r134_log_total{label=\"reconciled\"} @ start()",
+     "legendFormat": "대사 작업이 기록한 결제(이 실행 누계)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 41,
+   "type": "timeseries",
+   "title": "PostgreSQL 잠금 대기 세션 수 (pg_stat_activity, 상품 1종 집중) — 조건부 UPDATE 대 원장 방식",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 410,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(max(r134_lock_wait_sessions)) and on() count(max_over_time(k6_http_reqs_total{cond=~\"g4-update-.*\"}[4s]))",
+     "legendFormat": "조건부 UPDATE",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(max(r134_lock_wait_sessions)) and on() count(max_over_time(k6_http_reqs_total{cond=~\"g4-ledger-.*\"}[4s]))",
+     "legendFormat": "원장 방식",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "mean"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 61,
+   "type": "timeseries",
+   "title": "선착순 쿠폰 5,000 요청(수량 100) — Kafka 발행 누계 · DB 확정 행 · 컨슈머 랙 (건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 610,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"}) - sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"} @ start())",
+     "legendFormat": "발행(토픽 적재) 누계",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_coupon_issued_rows)",
+     "legendFormat": "확정(DB 발급 행, 쿠폰별)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "max(kafka_consumergroup_lag_sum{consumergroup=\"coupon-issue-group\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 62,
+   "type": "timeseries",
+   "title": "컨슈머를 세운 채 5만 건 적재 뒤 재개 — 랙 · DB 확정 행 (건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 620,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max(kafka_consumergroup_lag_sum{consumergroup=\"coupon-issue-group\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_coupon_issued_rows)",
+     "legendFormat": "확정(DB 발급 행)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 71,
+   "type": "timeseries",
+   "title": "주 Redis 10초 정지 중 쿠폰 발급(초당 100건) — 발행 누계 · 확정 행 · 랙 (건) · 서킷 OPEN 서버 수",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 710,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"}) - sum(kafka_topic_partition_current_offset{topic=\"coupon-issue-requests\"} @ start())",
+     "legendFormat": "발행(토픽 적재) 누계",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(r134_coupon_issued_rows)",
+     "legendFormat": "확정(DB 발급 행, 쿠폰별)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "max(kafka_consumergroup_lag_sum{consumergroup=\"coupon-issue-group\"})",
+     "legendFormat": "컨슈머 랙",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "D",
+     "expr": "sum(resilience4j_circuitbreaker_state{name=\"redis-coupon\",state=\"open\"})",
+     "legendFormat": "쿠폰 Redis 서킷 OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 72,
+   "type": "timeseries",
+   "title": "주 Redis 10초 정지 중 401 응답(건/초)과 쿠폰 Redis 서킷 OPEN 서버 수 — 토큰 저장소 분리(왼쪽) · 공용(오른쪽)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 720,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(http_server_requests_seconds_count{job=\"measure-backend\",status=\"401\"}[6s])) or vector(0)",
+     "legendFormat": "401 응답/초",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum(resilience4j_circuitbreaker_state{name=\"redis-coupon\",state=\"open\"})",
+     "legendFormat": "쿠폰 Redis 서킷 OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 51,
+   "type": "timeseries",
+   "title": "PG 장애(500 · 5초) 중 PG 호출 수(건/초)와 서킷 OPEN 서버 수 — 격리 켬 · 끔",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 510,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name=\"toss\"}[20s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"circuit-on\"}[4s]))",
+     "legendFormat": "켬 · PG 호출/초",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name=\"toss\"}[20s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"circuit-off\"}[4s]))",
+     "legendFormat": "끔 · PG 호출/초",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(resilience4j_circuitbreaker_state{name=\"toss\",state=\"open\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"circuit-on\"}[4s]))",
+     "legendFormat": "켬 · OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "D",
+     "expr": "(sum(resilience4j_circuitbreaker_state{name=\"toss\",state=\"open\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"circuit-off\"}[4s]))",
+     "legendFormat": "끔 · OPEN 서버 수",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "mean"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 52,
+   "type": "timeseries",
+   "title": "PG 5초 지연 · 동시 200건 — bulkhead 사용 자리와 Tomcat 처리 중 스레드(서버 2대 합) 켬 · 끔",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 520,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(resilience4j_bulkhead_max_allowed_concurrent_calls{name=\"toss\"} - resilience4j_bulkhead_available_concurrent_calls{name=\"toss\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"bulkhead-on\"}[4s]))",
+     "legendFormat": "켬 · bulkhead 사용 자리",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(tomcat_threads_busy_threads{job=\"measure-backend\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"bulkhead-on\"}[4s]))",
+     "legendFormat": "켬 · 처리 중 스레드",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(resilience4j_bulkhead_max_allowed_concurrent_calls{name=\"toss\"} - resilience4j_bulkhead_available_concurrent_calls{name=\"toss\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"bulkhead-off\"}[4s]))",
+     "legendFormat": "끔 · bulkhead 사용 자리",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "D",
+     "expr": "(sum(tomcat_threads_busy_threads{job=\"measure-backend\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"bulkhead-off\"}[4s]))",
+     "legendFormat": "끔 · 처리 중 스레드",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 53,
+   "type": "timeseries",
+   "title": "PG 장애(500 · 5초) 중 결제 확정 p95 응답 시간 — 격리 켬 · 끔",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 530,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max(max_over_time(k6_confirm_latency_p95{cond=\"circuit-on\"}[12s]))",
+     "legendFormat": "격리 켬",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(max_over_time(k6_confirm_latency_p95{cond=\"circuit-off\"}[12s]))",
+     "legendFormat": "격리 끔",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 15000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "mean"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 91,
+   "type": "timeseries",
+   "title": "L1 적재 전 · 후 힙 사용량과 GC 뒤 바닥값 (서버 1, 상품 50,040종)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 910,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(jvm_memory_used_bytes{area=\"heap\",instance=\"backend1:8080\",job=\"measure-backend\"})",
+     "legendFormat": "힙 사용량",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(jvm_gc_live_data_size_bytes{instance=\"backend1:8080\",job=\"measure-backend\"})",
+     "legendFormat": "GC 뒤 바닥값(old 영역)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 92,
+   "type": "bargauge",
+   "title": "힙 덤프 retained 크기 상위 객체와 L1 캐시 (서버 1, 상품 50,040종 적재)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 920,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sort_desc(r134_heap_retained_bytes)",
+     "legendFormat": "{{object}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "basic",
+    "showUnfilled": false,
+    "namePlacement": "left",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 93,
+   "type": "timeseries",
+   "title": "L1 · L2 적중률 (%, 서버 4대 합, 본문 L1 30초 · L2 5분, 초당 4,000건, 상품 100만 · Zipf)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 930,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(100 * sum(rate(product_detail_cache_l1_hit_total[10s])) / (sum(rate(product_detail_cache_l1_hit_total[10s])) + sum(rate(product_detail_cache_l1_miss_total[10s])))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L1 적중률",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(100 * sum(rate(product_detail_cache_l2_hit_total[10s])) / (sum(rate(product_detail_cache_l2_hit_total[10s])) + sum(rate(product_detail_cache_l2_miss_total[10s])))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L2 적중률(L1 부적중 중)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "min"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 94,
+   "type": "timeseries",
+   "title": "상품 상세 조회 p95 응답 시간 (캐시 없음 · L1 만 · L1+L2, 서버 4대, 초당 4,000건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 940,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max(max_over_time(k6_http_req_duration_p95{cond=\"before\"}[4s]))",
+     "legendFormat": "캐시 없음",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "max(max_over_time(k6_http_req_duration_p95{cond=\"l1-only\"}[4s]))",
+     "legendFormat": "L1 만",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "max(max_over_time(k6_http_req_duration_p95{cond=\"l1-l2\"}[4s]))",
+     "legendFormat": "L1+L2",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "mean"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 95,
+   "type": "timeseries",
+   "title": "Redis 처리 명령 수 (건/초, 서버 4대, 초당 4,000건, 상품 100만 · Zipf)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 950,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(redis_commands_processed_total[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before\"}[4s]))",
+     "legendFormat": "캐시 없음",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(redis_commands_processed_total[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-only\"}[4s]))",
+     "legendFormat": "L1 만",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(rate(redis_commands_processed_total[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L1+L2",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ops",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "mean"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 96,
+   "type": "timeseries",
+   "title": "앱 · DB CPU (%, 100 = 코어 1개, 초당 4,000건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 960,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(r134_container_cpu_percent{label=~\"backend.\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before|l1-only|l1-l2\"}[4s]))",
+     "legendFormat": "앱 (서버 4대 합)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(r134_container_cpu_percent{label=~\"db\"})) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before|l1-only|l1-l2\"}[4s]))",
+     "legendFormat": "DB",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 97,
+   "type": "timeseries",
+   "title": "DB 연결 획득 수 (건/초, 서버 4대 합, 초당 4,000건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 970,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(hikaricp_connections_acquire_seconds_count{job=\"measure-backend\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before\"}[4s]))",
+     "legendFormat": "캐시 없음",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(hikaricp_connections_acquire_seconds_count{job=\"measure-backend\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-only\"}[4s]))",
+     "legendFormat": "L1 만",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(rate(hikaricp_connections_acquire_seconds_count{job=\"measure-backend\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L1+L2",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ops",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 99,
+   "type": "timeseries",
+   "title": "몰림 — Redis 처리 명령 수 (건/초, 서버 4대, 초당 4,000건: 2분 Zipf → 2분 몰림(절반이 처음 보는 상품 5개) → 1분 Zipf)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 990,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(redis_commands_processed_total[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"redis-only|today|new-5000|new-5000-sf\"}[4s]))",
+     "legendFormat": "Redis 명령/초",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ops",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "mean"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 98,
+   "type": "timeseries",
+   "title": "상품 상세 서버 처리 시간 평균 (서버 4대, 초당 4,000건)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 980,
+    "w": 24,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(http_server_requests_seconds_sum{uri=\"/v1/product/{id}\"}[10s])) / sum(rate(http_server_requests_seconds_count{uri=\"/v1/product/{id}\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"before\"}[4s]))",
+     "legendFormat": "캐시 없음",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "(sum(rate(http_server_requests_seconds_sum{uri=\"/v1/product/{id}\"}[10s])) / sum(rate(http_server_requests_seconds_count{uri=\"/v1/product/{id}\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-only\"}[4s]))",
+     "legendFormat": "L1 만",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "(sum(rate(http_server_requests_seconds_sum{uri=\"/v1/product/{id}\"}[10s])) / sum(rate(http_server_requests_seconds_count{uri=\"/v1/product/{id}\"}[10s]))) and on() count(max_over_time(k6_http_reqs_total{cond=~\"l1-l2\"}[4s]))",
+     "legendFormat": "L1+L2",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "interval": "2s",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8,
+      "showPoints": "never",
+      "spanNulls": 4000,
+      "drawStyle": "line"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  }
+ ],
+ "annotations": {
+  "list": [
+   {
+    "builtIn": 1,
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": false,
+    "hide": true,
+    "name": "Annotations & Alerts",
+    "type": "dashboard"
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G1",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G1"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      11
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G1F",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G1F"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      12,
+      13
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G2",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G2"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      21,
+      22
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G3",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G3"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      31
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G4",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G4"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      41
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G5-circuit",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G5-circuit"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      51,
+      53
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G5-bulkhead",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G5-bulkhead"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      52
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G6",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G6"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      61,
+      62
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G7",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G7"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      71,
+      72
+     ]
+    }
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "orange",
+    "name": "G9",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "G9"
+     ],
+     "matchAny": false,
+     "limit": 500
+    },
+    "filter": {
+     "exclude": false,
+     "ids": [
+      91,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99
+     ]
+    }
+   }
+  ]
+ }
+}

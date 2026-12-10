@@ -72,6 +72,8 @@ abstract class ProductCacheTestBase {
         UUID id = productRepository.save(ProductJpaEntity.builder().id(UUID.randomUUID()).name(name).description("설명")
                 .price(price).stock(stock).isActive(true).category("GENERAL").status("AVAILABLE").flashSale(flash).build()).getId();
         created.add(id);
+        // 이 시험들은 L2 가 채워지는 읽기를 본다 - 첫 접근에는 L2 를 채우지 않으므로(R134-47) 이미 한 번 접근한 상품으로 만든다
+        redis.opsForValue().set("product:" + id + ":seen", "1", java.time.Duration.ofMinutes(5));
         if (flash) {
             stockRedisRepository.initStock(id, stock);
         }
